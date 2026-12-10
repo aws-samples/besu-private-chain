@@ -12,6 +12,7 @@ const app = new cdk.App();
 cdk.Tags.of(app).add("Project", "PrivateChain");
 
 if (process.env.USER && process.env.AWS_ACCOUNT_ID) {
+    const shardId = process.env.SHARD ?? '3';
     const stackEnv = {
         region: process.env.AWS_REGION ?? 'us-east-1',
         account: process.env.AWS_ACCOUNT_ID
@@ -20,14 +21,14 @@ if (process.env.USER && process.env.AWS_ACCOUNT_ID) {
         app,
         `dev-noderunners-${process.env.USER}-${CommonInfrastructure.STACK_NAME}`,
         {
-            shardId: '1',
+            shardId,
             stage: 'dev',
             env: stackEnv
         },
     );
     const devValidatorFleetInfraProps: ValidatorFleetInfrastructureProps = {
         stage: 'dev',
-        shardId: process.env.SHARD ?? '3',
+        shardId,
         allowedPrincipals: [new ArnPrincipal(`arn:aws:iam::${stackEnv.account}:root`)],
         imageProviderAccount: stackEnv.account,
         fleetVpc: devCommonInfraStack.getFleetVpc(),
