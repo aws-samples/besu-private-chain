@@ -1,0 +1,358 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`validator template safety net (NUM_RPC_NODES unset = default mode) validator ECS service is unchanged 1`] = `
+{
+  "Cluster": {
+    "Ref": "ecscluster7830E7B5",
+  },
+  "DeploymentConfiguration": {
+    "Alarms": {
+      "AlarmNames": [],
+      "Enable": false,
+      "Rollback": false,
+    },
+    "DeploymentCircuitBreaker": {
+      "Enable": true,
+      "Rollback": false,
+    },
+    "MaximumPercent": 100,
+    "MinimumHealthyPercent": 75,
+  },
+  "DeploymentController": {
+    "Type": "ECS",
+  },
+  "EnableECSManagedTags": false,
+  "HealthCheckGracePeriodSeconds": 900,
+  "LaunchType": "EC2",
+  "LoadBalancers": [
+    {
+      "ContainerName": "blockchain-service-shard-1",
+      "ContainerPort": 8545,
+      "TargetGroupArn": {
+        "Ref": "blockchainserviceLBPublicListenerECSGroup828EB9C2",
+      },
+    },
+  ],
+  "PlacementConstraints": [
+    {
+      "Type": "distinctInstance",
+    },
+  ],
+  "SchedulingStrategy": "DAEMON",
+  "ServiceName": "besu-privatechain-shard-1",
+  "TaskDefinition": {
+    "Ref": "ecstaskBE6BF445",
+  },
+}
+`;
+
+exports[`validator template safety net (NUM_RPC_NODES unset = default mode) validator container definition is unchanged 1`] = `
+[
+  {
+    "Command": [
+      "--data-path=/data",
+      "--genesis-file=/data/config/genesis.json",
+      "--static-nodes-file=/data/config/static-nodes.json",
+      "--Xdns-enabled=true",
+      "--p2p-port=30303",
+      "--rpc-http-enabled=true",
+      "--rpc-http-port=8545",
+      "--rpc-http-api=ETH,NET,TXPOOL",
+      "--rpc-http-cors-origins=all",
+      "--logging=INFO",
+      "--min-gas-price=0",
+      "--node-private-key-file=/data/config/key.priv",
+      "--metrics-enabled",
+      "--metrics-protocol=opentelemetry",
+      "--rpc-http-max-active-connections=800",
+      "--revert-reason-enabled=true",
+    ],
+    "Environment": [
+      {
+        "Name": "BESU_NETWORK_ID",
+        "Value": "70924",
+      },
+      {
+        "Name": "BESU_RPC_HTTP_CORS_ORIGINS",
+        "Value": "all",
+      },
+      {
+        "Name": "BESU_RPC_HTTP_ENABLED",
+        "Value": "true",
+      },
+      {
+        "Name": "BESU_RPC_HTTP_HOST",
+        "Value": "0.0.0.0",
+      },
+      {
+        "Name": "BESU_HOST_ALLOWLIST",
+        "Value": "*",
+      },
+      {
+        "Name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "Value": "http://localhost:4317",
+      },
+      {
+        "Name": "OTEL_EXPORTER_OTLP_INSECURE",
+        "Value": "true",
+      },
+      {
+        "Name": "OTEL_EXPORTER_OTLP_PROTOCOL",
+        "Value": "grpc",
+      },
+      {
+        "Name": "OTEL_METRIC_EXPORT_INTERVAL",
+        "Value": "15000",
+      },
+      {
+        "Name": "OTEL_TRACES_SAMPLER",
+        "Value": "always_off",
+      },
+    ],
+    "Essential": true,
+    "Image": "123456789012.dkr.ecr.us-east-1.amazonaws.com/besu:26.11.3",
+    "LogConfiguration": {
+      "LogDriver": "awslogs",
+      "Options": {
+        "awslogs-group": {
+          "Ref": "Shard1BesuLogGroup5C3B3F98",
+        },
+        "awslogs-region": "us-east-1",
+        "awslogs-stream-prefix": "ChainLogs",
+      },
+    },
+    "Memory": 12000,
+    "MountPoints": [
+      {
+        "ContainerPath": "/data",
+        "ReadOnly": false,
+        "SourceVolume": "data-volume-0",
+      },
+    ],
+    "Name": "blockchain-service-shard-1",
+    "PortMappings": [
+      {
+        "ContainerPort": 8545,
+        "HostPort": 8545,
+        "Protocol": "tcp",
+      },
+      {
+        "ContainerPort": 30303,
+        "HostPort": 30303,
+        "Protocol": "tcp",
+      },
+      {
+        "ContainerPort": 30303,
+        "HostPort": 30303,
+        "Protocol": "udp",
+      },
+    ],
+  },
+]
+`;
+
+exports[`validator template safety net (NUM_RPC_NODES unset = default mode) validator user data is unchanged 1`] = `
+{
+  "Fn::Base64": {
+    "Fn::Join": [
+      "",
+      [
+        "#!/bin/bash
+echo "ECS_CLUSTER=",
+        {
+          "Ref": "ecscluster7830E7B5",
+        },
+        "" >> /etc/ecs/ecs.config
+echo "ECS_IMAGE_CLEANUP_INTERVAL=10m" >> /etc/ecs/ecs.config
+echo "ECS_ENGINE_TASK_CLEANUP_WAIT_DURATION=1m" >> /etc/ecs/ecs.config
+sed --in-place '/ec2-user/d' /etc/sudoers.d/90-cloud-init-users
+systemctl stop rpcbind && systemctl disable rpcbind
+systemctl stop sshd && systemctl disable sshd
+systemctl daemon-reload && systemctl reset-failed
+rm -f \`whereis netstat\`
+yum install amazon-cloudwatch-agent -y
+echo "Waiting for SSM-managed OTel Collector install..." && for i in $(seq 1 30); do rpm -q aws-otel-collector &>/dev/null && break || sleep 10; done
+touch otelConfig.yaml
+chmod 644 otelConfig.yaml
+echo "receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch/metrics:
+    timeout: 60s
+  resourcedetection:
+    detectors:
+      - ec2
+  filter/1:
+    metrics:
+      include:
+        match_type: strict
+        metric_names:
+          - transactions_added_total
+          - transactions_removed_total
+          - chain_head_gas_limit
+          - chain_head_gas_used
+          - chain_head_timestamp
+          - chain_head_transaction_count
+          - difficulty_total
+          - transactions
+          - jvm.gc.collection
+          - best_known_block_number
+          - blockchain_height
+          - peer_count
+          - active_http_connection_count
+  resource:
+    attributes:
+      - key: telemetry.sdk.name
+        action: delete
+      - key: telemetry.sdk.version
+        action: delete
+      - key: telemetry.sdk.language
+        action: delete
+      - key: cloud.platform
+        action: delete
+      - key: cloud.provider
+        action: delete
+      - key: host.name
+        action: delete
+      - key: host.type
+        action: delete
+      - key: host.image.id
+        action: delete
+      - key: service.name
+        action: delete
+      - key: clusterName
+        value: "",
+        {
+          "Ref": "ecscluster7830E7B5",
+        },
+        ""
+        action: insert
+
+exporters:
+  awsemf:
+    log_group_name: "/BesuPrivateChain/emfmetrics/",
+        {
+          "Ref": "ecscluster7830E7B5",
+        },
+        ""
+    namespace: "BesuPrivateChain"
+    resource_to_telemetry_conversion:
+      enabled: true
+  awsxray:
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [batch/metrics, resourcedetection, resource, filter/1]
+      exporters: [awsemf]
+    traces:
+      receivers: [otlp]
+      exporters: [awsxray]
+" >> otelConfig.yaml
+touch cwAgentConfig.json
+chmod 644 cwAgentConfig.json
+echo '{"agent":{"metrics_collection_interval":60,"run_as_user":"root"},"logs":{"logs_collected":{"files":{"collect_list":[{"file_path":"/var/log/besu_init_check.log","log_group_name":"/var/log/besu-init-check"},{"file_path":"/var/log/cloud-init-output.log","log_group_name":"/var/log/cloud-init-output"},{"file_path":"/var/log/cfn-init.log","log_group_name":"/var/log/cfn-init"},{"file_path":"/var/log/cfn-init-cmd.log","log_group_name":"/var/log/cfn-init-cmd"},{"file_path":"/var/log/cfn-wire.log","log_group_name":"/var/log/cfn-init-wire"},{"file_path":"/var/log/cloud-init.log","log_group_name":"/var/log/cloud-init"},{"file_path":"/var/log/messages","log_group_name":"/var/log/system-messages"},{"file_path":"/var/log/ecs/ecs-agent.log","log_group_name":"/var/log/ecs-agent"},{"file_path":"/var/log/amazon/ssm/amazon-ssm-agent.log","log_group_name":"/var/log/ssm/amazon-ssm-agent"},{"file_path":"/var/log/amazon/ssm/errors.log","log_group_name":"/var/log/ssm/amazon-ssm-errors"}]}}},"metrics":{"namespace":"BesuPrivateChain","aggregation_dimensions":[["AutoScalingGroupName"],["AutoScalingGroupName","path"]],"append_dimensions":{"AutoScalingGroupName":"\${aws:AutoScalingGroupName}","InstanceId":"\${aws:InstanceId}"},"metrics_collected":{"disk":{"measurement":["used_percent","inodes_free","inodes_total","inodes_used"],"resources":["/data/ethereum","/","/boot/efi"],"ignore_file_system_types":["devtmpfs","tmpfs"],"drop_device":true},"diskio":{"measurement":["io_time","write_bytes","read_bytes","writes","reads"],"resources":["*"]},"mem":{"measurement":["mem_used_percent"]},"swap":{"measurement":["swap_used_percent"]}}},"default":{"agent":{"metrics_collection_interval":60,"run_as_user":"root"},"logs":{"logs_collected":{"files":{"collect_list":[{"file_path":"/var/log/besu_init_check.log","log_group_name":"/var/log/besu-init-check"},{"file_path":"/var/log/cloud-init-output.log","log_group_name":"/var/log/cloud-init-output"},{"file_path":"/var/log/cfn-init.log","log_group_name":"/var/log/cfn-init"},{"file_path":"/var/log/cfn-init-cmd.log","log_group_name":"/var/log/cfn-init-cmd"},{"file_path":"/var/log/cfn-wire.log","log_group_name":"/var/log/cfn-init-wire"},{"file_path":"/var/log/cloud-init.log","log_group_name":"/var/log/cloud-init"},{"file_path":"/var/log/messages","log_group_name":"/var/log/system-messages"},{"file_path":"/var/log/ecs/ecs-agent.log","log_group_name":"/var/log/ecs-agent"},{"file_path":"/var/log/amazon/ssm/amazon-ssm-agent.log","log_group_name":"/var/log/ssm/amazon-ssm-agent"},{"file_path":"/var/log/amazon/ssm/errors.log","log_group_name":"/var/log/ssm/amazon-ssm-errors"}]}}},"metrics":{"namespace":"BesuPrivateChain","aggregation_dimensions":[["AutoScalingGroupName"],["AutoScalingGroupName","path"]],"append_dimensions":{"AutoScalingGroupName":"\${aws:AutoScalingGroupName}","InstanceId":"\${aws:InstanceId}"},"metrics_collected":{"disk":{"measurement":["used_percent","inodes_free","inodes_total","inodes_used"],"resources":["/data/ethereum","/","/boot/efi"],"ignore_file_system_types":["devtmpfs","tmpfs"],"drop_device":true},"diskio":{"measurement":["io_time","write_bytes","read_bytes","writes","reads"],"resources":["*"]},"mem":{"measurement":["mem_used_percent"]},"swap":{"measurement":["swap_used_percent"]}}}}}' >> cwAgentConfig.json
+useradd aoc
+/usr/bin/amazon-cloudwatch-agent-ctl -a fetch-config -c file:cwAgentConfig.json -s
+/opt/aws/aws-otel-collector/bin/aws-otel-collector-ctl -c otelConfig.yaml -a start 2>/dev/null || echo "OTel collector not available - skipping"
+yum install -y aws-cfn-bootstrap
+mv /opt/aws/bin/cfn-signal /opt/aws/bin/cfn-signal2
+yum install -y jq
+cat << EOF > /besu_init_check.sh
+MAX_BLOCKDELAY_BEFORE_HEALTHY=15
+LOG_FILE=/var/log/besu_init_check.log
+echo "besu_init_check : starting readiness check" >>\\$LOG_FILE
+
+while true; do
+    # Check if node has commited block in last 15 seconds
+    timestamphex=\\$(curl -s --header "Content-Type: application/json" -X POST --data '{"jsonrpc":"2.0","method":"eth_getBlockByNumber","params":["latest", false],"id":1}' localhost:8545 | jq -r ' .result.timestamp' | awk '{ print substr(\\$0, 3 ) }')
+    timestamp=\\$(echo \\$((16#\\$timestamphex)))
+
+    currentTime=\\$(date +%s)
+    echo "latest block timestamp \\$timestamp vs currentTime \\$currentTime" >>\\$LOG_FILE
+    NEWBLOCK=\\$(expr \\$timestamp '>' \\$currentTime - \\$MAX_BLOCKDELAY_BEFORE_HEALTHY)
+    
+    if [[ \\$NEWBLOCK == 1 ]]; then
+        CONTAINER_ID=\\$(docker ps | grep besu | awk '{print \\$1}') 
+        PRODUCED_BLOCK=\\$(docker logs -n 100 "\\$CONTAINER_ID" | grep Produced)
+        if [[ -z "\\$PRODUCED_BLOCK" ]]; then
+            echo "Besu is all synced up, but validator has not produced a block yet. " >>\\$LOG_FILE 
+        else
+            echo \\$PRODUCED_BLOCK >>\\$LOG_FILE
+            echo "Besu is all synced up. Breaking out of loop." >>\\$LOG_FILE
+            break
+        fi 
+    else
+        DATETIMESTAMP=\\$(date)
+        echo "\\$DATETIMESTAMP : Besu is still not at the top block." >>\\$LOG_FILE
+    fi
+    sleep 10
+done
+
+/opt/aws/bin/cfn-signal2 --success true --stack Validators --resource validatorasg123 --region us-east-1
+
+EOF
+chmod +x besu_init_check.sh
+echo "/besu_init_check.sh &" >/besu_init_check_wrapper.sh
+chmod +x /besu_init_check_wrapper.sh
+ln /besu_init_check_wrapper.sh /opt/aws/bin/cfn-signal
+/besu_init_check.sh &
+yum install -y aws-cli
+cat << EOF > /etc/sysctl.conf
+kernel.unprivileged_bpf_disabled=1
+net.core.bpf_jit_harden=2
+kernel.kptr_restrict=2
+kernel.dmesg_restrict=1
+kernel.kexec_load_disabled=1
+fs.protected_regular = 1
+fs.protected_fifos = 1
+fs.protected_hardlinks = 1
+fs.protected_symlinks = 1
+EOF
+sysctl --system
+while [[ ! -d /data/ethereum/config ]]; do sleep 1; done;
+while [[ ! -f /data/ethereum/config/key.arn ]]; do sleep 1; done;
+aws --region us-east-1 secretsmanager get-secret-value --secret-id  \`cat /data/ethereum/config/key.arn\` | jq -r .SecretString > /data/ethereum/config/key64.priv
+cat /data/ethereum/config/key64.priv | cut -c 45- | base64 -d | hexdump -v -e '/1 "%02x" ' | head -c 64 > /data/ethereum/config/key.priv
+rm /data/ethereum/config/key64.priv
+chown ec2-user /data/ethereum/config/key.priv
+chmod 700 /data/ethereum/config/key.priv
+# fingerprint: 064040f13e4df328
+(
+  set +e
+  /opt/aws/bin/cfn-init -v --region ",
+        {
+          "Ref": "AWS::Region",
+        },
+        " --stack ",
+        {
+          "Ref": "AWS::StackName",
+        },
+        " --resource validatorasg123 -c default
+  /opt/aws/bin/cfn-signal -e $? --region ",
+        {
+          "Ref": "AWS::Region",
+        },
+        " --stack ",
+        {
+          "Ref": "AWS::StackName",
+        },
+        " --resource validatorasg123
+  cat /var/log/cfn-init.log >&2
+)
+echo ECS_CLUSTER=",
+        {
+          "Ref": "ecscluster7830E7B5",
+        },
+        " >> /etc/ecs/ecs.config",
+      ],
+    ],
+  },
+}
+`;

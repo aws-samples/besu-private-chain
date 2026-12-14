@@ -1,47 +1,43 @@
 // test/validator-fleet-stack.test.ts
 import { App } from 'aws-cdk-lib';
-import { Template } from 'aws-cdk-lib/assertions';
-import { ValidatorFleetInfrastructure, ValidatorFleetInfrastructureProps } from '../lib/validator-fleet-stack';
+import { Match, Template } from 'aws-cdk-lib/assertions';
+import { ValidatorFleetInfrastructure, ValidatorFleetInfrastructureProps, ibftSafeMinHealthyPercent } from '../lib/validator-fleet-stack';
 import { CommonInfrastructure, CommonInfrastructureProps } from '../lib/common-infrastructure-stack';
-import * as dotenv from 'dotenv';
+import { BESU_IMAGE_TAG } from '../lib/constants/besu';
 
-// Load environment variables from .env file
-dotenv.config();
+// Fixed, fake environment so results don't depend on the caller's shell or .env.
+const TEST_ENV = { account: '123456789012', region: 'us-east-1' };
+const SHARD_ID = '1';
 
 describe('Validator Fleet Infrastructure Stack', () => {
     const app = new App();
 
     // Create CommonInfrastructure to provide dependencies for ValidatorFleetInfrastructure
     const commonProps: CommonInfrastructureProps = {
-        shardId: process.env.SHARD || '1',
+        shardId: SHARD_ID,
         stage: 'dev',
-        env: { account: process.env.AWS_ACCOUNT_ID, region: process.env.AWS_REGION },
+        env: TEST_ENV,
     };
     const commonStack = new CommonInfrastructure(app, 'CommonInfrastructureStack', commonProps);
 
-    // Create ValidatorFleetInfrastructure Stack
-    let validatorTemplate: Template | undefined;
-    try {
-        const validatorProps: ValidatorFleetInfrastructureProps = {
-            stage: 'dev',
-            shardId: process.env.SHARD || '1',
-            allowedPrincipals: [],
-            imageProviderAccount: process.env.IMAGE_PROVIDER_ACCOUNT || '',
-            fleetVpc: commonStack.getFleetVpc(),
-            fleetSecurityGroup: commonStack.getFleetSecurityGroup(),
-            fleetConfigBucket: commonStack.getFleetConfigBucket(),
-            env: { account: process.env.AWS_ACCOUNT_ID, region: process.env.AWS_REGION },
-        };
-        const validatorStack = new ValidatorFleetInfrastructure(app, 'ValidatorFleetInfrastructureStack', validatorProps);
-        validatorTemplate = Template.fromStack(validatorStack);
-    } catch (error) {
-        console.error('Error initializing ValidatorFleetInfrastructure stack:', error);
-    }
+    // Let synthesis errors fail the suite instead of silently skipping every test.
+    const validatorProps: ValidatorFleetInfrastructureProps = {
+        stage: 'dev',
+        shardId: SHARD_ID,
+        allowedPrincipals: [],
+        imageProviderAccount: TEST_ENV.account,
+        fleetVpc: commonStack.getFleetVpc(),
+        fleetSecurityGroup: commonStack.getFleetSecurityGroup(),
+        fleetConfigBucket: commonStack.getFleetConfigBucket(),
+        env: TEST_ENV,
+    };
+    const validatorStack = new ValidatorFleetInfrastructure(app, 'ValidatorFleetInfrastructureStack', validatorProps);
+    const validatorTemplate = Template.fromStack(validatorStack);
 
-    if (validatorTemplate) {
+    {
         test('creates ECS Cluster with daemon scheduling strategy', () => {
             validatorTemplate.hasResourceProperties('AWS::ECS::Cluster', {
-                ClusterName: `Shard${process.env.SHARD}-ValidatorCluster`,
+                ClusterName: `Shard${SHARD_ID}-ValidatorCluster`,
             });
 
             validatorTemplate.hasResourceProperties('AWS::ECS::Service', {
@@ -88,7 +84,48 @@ describe('Validator Fleet Infrastructure Stack', () => {
                 EnableKeyRotation: true,
             });
         });
-    } else {
-        console.warn('Skipping Validator Fleet Infrastructure Stack tests due to stack creation failure');
+
+        test('pins the Besu image to a specific version', () => {
+            expect(BESU_IMAGE_TAG).not.toEqual('latest');
+            validatorTemplate.hasResourceProperties('AWS::ECS::TaskDefinition', {
+                ContainerDefinitions: Match.arrayWith([
+                    Match.objectLike({
+                        Image: `${TEST_ENV.account}.dkr.ecr.${TEST_ENV.region}.amazonaws.com/besu:${BESU_IMAGE_TAG}`,
+                    }),
+                ]),
+            });
+        });
+
+        test('does not enable the ADMIN or IBFT RPC APIs by default', () => {
+            const taskDefs = validatorTemplate.findResources('AWS::ECS::TaskDefinition');
+            const commands: string[] = Object.values(taskDefs)
+                .flatMap((td: any) => td.Properties.ContainerDefinitions)
+                .flatMap((cd: any) => cd.Command ?? []);
+            const rpcApis = commands.find((c) => c.startsWith('--rpc-http-api='));
+            expect(rpcApis).toBeDefined();
+            if (!process.env.ALLOWED_RPC_APIS) {
+                const apis = rpcApis!.split('=')[1].split(',');
+                expect(apis).not.toContain('ADMIN');
+                expect(apis).not.toContain('IBFT');
+            }
+        });
+
+        test('rolling deploys never stop more validators than IBFT tolerates', () => {
+            // n=4 tolerates 1 offline -> keep 3 (75%); n=7 tolerates 2 -> keep 5.
+            expect(ibftSafeMinHealthyPercent(4)).toBe(75);
+            expect(Math.ceil((ibftSafeMinHealthyPercent(7) / 100) * 7)).toBeGreaterThanOrEqual(5);
+            expect(ibftSafeMinHealthyPercent(0)).toBe(0);
+            const expected = ibftSafeMinHealthyPercent(Number(process.env.NUM_VALIDATORS ?? 4));
+            validatorTemplate.hasResourceProperties('AWS::ECS::Service', {
+                DeploymentConfiguration: Match.objectLike({ MinimumHealthyPercent: expected }),
+            });
+        });
+
+        test('alarms on the chain data volume, not just the root volume', () => {
+            const alarms = validatorTemplate.findResources('AWS::CloudWatch::Alarm');
+            const names = Object.values(alarms).map((a: any) => JSON.stringify(a.Properties.AlarmName));
+            expect(names.some((n) => n.includes('DiskUsageAlarm-data'))).toBe(true);
+            expect(names.some((n) => n.includes('DiskInodeUsageAlarm-data'))).toBe(true);
+        });
     }
 });

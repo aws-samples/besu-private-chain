@@ -206,6 +206,7 @@ export async function createVolume(
   sizeInGB: number,
   volumeType: string,
   encryptionKeyArn: string,
+  tags: Record<string, string> = {},
 ): Promise<string> {
   const createVolumeCommand = new CreateVolumeCommand({
     AvailabilityZone: availabilityZone,
@@ -213,6 +214,10 @@ export async function createVolume(
     Size: sizeInGB,
     VolumeType: volumeType as VolumeType,
     KmsKeyId: encryptionKeyArn,
+    // Data volumes outlive instances and stacks (by design); tag them so they can be traced.
+    ...(Object.keys(tags).length
+      ? { TagSpecifications: [{ ResourceType: 'volume', Tags: Object.entries(tags).map(([Key, Value]) => ({ Key, Value })) }] }
+      : {}),
   });
   const output = await ec2Client.send(createVolumeCommand);
   return (output as CreateVolumeCommandOutput).VolumeId || '';

@@ -4,7 +4,8 @@ import { IRole, ManagedPolicy, Role, ServicePrincipal } from 'aws-cdk-lib/aws-ia
 import { CfnTag } from 'aws-cdk-lib/core/lib/cfn-tag';
 
 export interface DLMPolicyProps {
-  readonly targetTag: CfnTag;
+  // Instances matching ANY of these tags get their non-root volumes snapshotted.
+  readonly targetTags: CfnTag[];
   readonly stage: string;
   readonly shardId: string;
   readonly region: string;
@@ -48,7 +49,7 @@ export class DLMPolicy extends Construct {
       policyDetails: {
         resourceTypes: ['INSTANCE'],
         policyType: 'EBS_SNAPSHOT_MANAGEMENT',
-        targetTags: [props.targetTag],
+        targetTags: props.targetTags,
         parameters: {
           excludeBootVolume: true,
         },

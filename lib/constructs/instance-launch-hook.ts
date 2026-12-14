@@ -79,6 +79,7 @@ export class InstanceLaunchHook extends Construct {
           'ec2:DescribeSnapshots',
           'ec2:AttachVolume',
           'ec2:CreateVolume',
+          'ec2:CreateTags',
           'ec2:DescribeVolumes',
         ],
         resources: ['*'],
