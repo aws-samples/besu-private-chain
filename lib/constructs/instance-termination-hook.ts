@@ -12,8 +12,11 @@ export interface InstanceLaunchHookProps {
   readonly tableName: string;
   readonly shardId: string;
   readonly autoScalingGroupName: string;
-  // How long the hook waits for the instance's tasks to stop (default 20 s).
+  // Defaults to the validator cluster.
+  readonly ecsClusterName?: string;
   readonly drainTimeoutSeconds?: number;
+  // If set, KMS permissions are limited to these keys (RPC tier). Validators keep '*'.
+  readonly kmsKeyArns?: string[];
 }
 
 export class InstanceTerminationHook extends Construct {
@@ -23,6 +26,8 @@ export class InstanceTerminationHook extends Construct {
    */
   constructor(scope: Construct, id: string, props: InstanceLaunchHookProps) {
     super(scope, id);
+    const clusterName = props.ecsClusterName ?? getValidatorClusterName(props.shardId);
+    const clusterArn = `arn:aws:ecs:${props.region}:${props.serviceAccount}:cluster/${clusterName}`;
 
     const func = new ChainEventHandlerLambda(this, `${props.resourcePrefix}-InstanceTerminationFunction`, {
       functionPath: path.join(__dirname, `../lambda-functions/asg-instance-termination-hook-func.ts`),
@@ -31,6 +36,7 @@ export class InstanceTerminationHook extends Construct {
       environment: {
         DDB_TABLE_NAME: props.tableName,
         SHARD_ID: props.shardId,
+        ...(props.ecsClusterName ? { ECS_CLUSTER_NAME: props.ecsClusterName } : {}),
         ...(props.drainTimeoutSeconds ? { DRAIN_TIMEOUT_SECONDS: String(props.drainTimeoutSeconds) } : {}),
       },
       runtime: Runtime.NODEJS_LATEST,
@@ -65,9 +71,7 @@ export class InstanceTerminationHook extends Construct {
     func.addToRolePolicy(
       new PolicyStatement({
         actions: ['ecs:ListContainerInstances'],
-        resources: [
-          `arn:aws:ecs:${props.region}:${props.serviceAccount}:cluster/${getValidatorClusterName(props.shardId)}`,
-        ],
+        resources: [clusterArn],
       }),
     );
 
@@ -77,9 +81,7 @@ export class InstanceTerminationHook extends Construct {
         resources: ['*'],
         conditions: {
           ArnEquals: {
-            'ecs:cluster': `arn:aws:ecs:${props.region}:${props.serviceAccount}:cluster/${getValidatorClusterName(
-              props.shardId,
-            )}`,
+            'ecs:cluster': clusterArn,
           },
         },
       }),
@@ -97,7 +99,7 @@ export class InstanceTerminationHook extends Construct {
           'kms:GenerateDataKeyWithoutPlaintext',
           'kms:ReEncrypt*',
         ],
-        resources: ['*'],
+        resources: props.kmsKeyArns ?? ['*'],
       }),
     );
 

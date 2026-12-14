@@ -47,7 +47,7 @@ export const handler: Handler = async (event, context) => {
     }
 
     await detachKeyFromEc2Instance(validatorKey);
-    await drainEcsInstance(process.env.SHARD_ID as string, instanceId);
+    await drainEcsInstance(instanceId);
 
     await sendLifecycleHookSuccess(event.detail);
     console.log('Cleaned up successfully.');
@@ -58,10 +58,11 @@ export const handler: Handler = async (event, context) => {
   }
 };
 
-async function drainEcsInstance(shardId: string, instanceId: string) {
+async function drainEcsInstance(instanceId: string) {
   try {
     //drain running task on the instance
-    const validatorClusterName = getValidatorClusterName(process.env.SHARD_ID as string);
+    const validatorClusterName =
+      process.env.ECS_CLUSTER_NAME || getValidatorClusterName(process.env.SHARD_ID as string);
     const containerInstanceArn = await getContainerInstance(validatorClusterName, instanceId);
     //set container instance to draining, this will trigger instance connection draining
     await setContainerInstanceStateToDraining(validatorClusterName, containerInstanceArn);

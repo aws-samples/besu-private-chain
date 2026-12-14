@@ -11,6 +11,8 @@ import { ResourceName } from '../constants/resource-names';
 export interface ValidatorInfoTableProps {
   shardId: string;
   encryptionKey: Key;
+  // Defaults to the validator key table name. The RPC tier reuses this construct for its slots.
+  tableNamePrefix?: string;
 }
 
 export class ValidatorInfoTable extends Construct {
@@ -19,7 +21,7 @@ export class ValidatorInfoTable extends Construct {
 
   constructor(scope: Construct, id: string, props: ValidatorInfoTableProps) {
     super(scope, id);
-    this.tableName = ResourceName.Table.ValidatorKeys + props.shardId;
+    this.tableName = (props.tableNamePrefix ?? ResourceName.Table.ValidatorKeys) + props.shardId;
 
     this.table = new Table(this, 'KeysDDB' + props.shardId, {
       tableName: this.tableName,

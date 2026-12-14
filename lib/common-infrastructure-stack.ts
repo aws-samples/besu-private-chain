@@ -97,6 +97,11 @@ export class CommonInfrastructure extends Stack {
       ),
     });
 
+    // The validator fleet stack only references the VPC CIDR when the RPC tier is enabled. Export it
+    // unconditionally so that disabling the tier (NUM_RPC_NODES=0) doesn't make CDK try to delete
+    // an export the deployed fleet stack still imports, which CloudFormation rejects.
+    this.exportValue(this.fleetVpc.vpcCidrBlock);
+
     this.fleetSecurityGroup = new SecurityGroup(this, `sg`, {
       vpc: this.fleetVpc,
       allowAllOutbound: false,

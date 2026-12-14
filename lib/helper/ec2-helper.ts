@@ -1,5 +1,6 @@
 import { UserData } from 'aws-cdk-lib/aws-ec2';
 import { EC2_CONFIG_DIR, ECS_CONFIG_PATH } from '../constants/ecs';
+import { CLIENT_CONFIG } from '../constants/besu';
 import { getCWAgentConfig, getOtelConfig } from '../constants/metrics';
 import { NodeType } from '../constants/node-type';
 import * as fs from 'fs';
@@ -60,21 +61,42 @@ export function getUserData(
     // cli install needed for cfn-init and patching.
     `yum install -y aws-cli`,
     ...setFileSystemAndKernelHardeningFlags(),
-    // Wait for data volume and config to be attached before proceeding. (Happens in launch hook)
-    `while [[ ! -d ${EC2_CONFIG_DIR} ]]; do sleep 1; done;`,
-
-    // Wait for key arn file before proceeding.
-    `while [[ ! -f ${EC2_CONFIG_DIR}/key.arn ]]; do sleep 1; done;`,
-
-    // TODO : Besu plugin to get private key from secrets manager every time.
-    // This will fetch the private key from secrets manager and save it on disk. 
-    `aws --region ${region} secretsmanager get-secret-value --secret-id  \`cat ${EC2_CONFIG_DIR}/key.arn\` | jq -r .SecretString > ${EC2_CONFIG_DIR}/key64.priv`,
-    `cat ${EC2_CONFIG_DIR}/key64.priv | cut -c 45- | base64 -d | hexdump -v -e '/1 "%02x" ' | head -c 64 > ${EC2_CONFIG_DIR}/key.priv`,
-    `rm ${EC2_CONFIG_DIR}/key64.priv`,
-    `chown ec2-user ${EC2_CONFIG_DIR}/key.priv`,
-    `chmod 700 ${EC2_CONFIG_DIR}/key.priv`
+    ...roleSpecificCommands(nodeType, region),
   );
   return userData;
+}
+
+// Commands that differ by role. The validator branch must stay byte-identical to the original
+// user data (see test/validator-template-safety-net.test.ts); changing it rolls every validator.
+function roleSpecificCommands(nodeType: NodeType, region: string): string[] {
+  switch (nodeType) {
+    case NodeType.VALIDATOR:
+      return [
+        // Wait for data volume and config to be attached before proceeding. (Happens in launch hook)
+        `while [[ ! -d ${EC2_CONFIG_DIR} ]]; do sleep 1; done;`,
+
+        // Wait for key arn file before proceeding.
+        `while [[ ! -f ${EC2_CONFIG_DIR}/key.arn ]]; do sleep 1; done;`,
+
+        // TODO : Besu plugin to get private key from secrets manager every time.
+        // This will fetch the private key from secrets manager and save it on disk. 
+        `aws --region ${region} secretsmanager get-secret-value --secret-id  \`cat ${EC2_CONFIG_DIR}/key.arn\` | jq -r .SecretString > ${EC2_CONFIG_DIR}/key64.priv`,
+        `cat ${EC2_CONFIG_DIR}/key64.priv | cut -c 45- | base64 -d | hexdump -v -e '/1 "%02x" ' | head -c 64 > ${EC2_CONFIG_DIR}/key.priv`,
+        `rm ${EC2_CONFIG_DIR}/key64.priv`,
+        `chown ec2-user ${EC2_CONFIG_DIR}/key.priv`,
+        `chmod 700 ${EC2_CONFIG_DIR}/key.priv`,
+      ];
+    case NodeType.RPC:
+      return [
+        // Wait for data volume and config to be attached before proceeding. (Happens in launch hook)
+        `while [[ ! -d ${EC2_CONFIG_DIR} ]]; do sleep 1; done;`,
+        // RPC nodes hold no validator key. Besu generates its own node key in the data dir, so it
+        // persists with the node's EBS volume. Wait for the last file the launch hook uploads.
+        `while [[ ! -f ${EC2_CONFIG_DIR}/${CLIENT_CONFIG.BOOTNODES_FILE_NAME} ]]; do sleep 1; done;`,
+      ];
+    default:
+      throw new Error(`NodeType: ${nodeType} not supported`);
+  }
 }
 
 function removeService(serviceName: string): string {
@@ -93,7 +115,7 @@ function getNodeInitHealthCheck(nodeType: NodeType): string {
   switch (nodeType) {
     case NodeType.VALIDATOR:
       return validatorHealthCheckScript;
-    case NodeType.READNODE:
+    case NodeType.RPC:
       return readNodeHealthCheckScript;
     default:
       throw new Error(`NodeType: ${nodeType} not supported`);

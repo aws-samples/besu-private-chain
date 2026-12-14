@@ -3,7 +3,7 @@
 export const ResourceName = {
   Table: {
     ValidatorKeys: 'BesuValidatorKeys',
-    ReadNode: 'BesuReadNodes',
+    RpcNodes: 'BesuRpcNodes',
   },
   // Secrets Manager
   SM: {
@@ -27,20 +27,24 @@ export const ResourceName = {
   LaunchTemplate: {
     Name: 'validator-launch-config',
   },
+  // Prefix for RPC slot rows in the RPC node table (KeyArn = rpc-slot-<n>).
+  RpcSlotPrefix: 'rpc-slot-',
   ASG: {
     Validators: 'validator-fleet-asg',
+    Rpc: 'rpc-fleet-asg',
     GroupNameTagKey: 'aws:autoscaling:groupName',
     NameTagKey: 'Name',
     // TODO : Remove the need for this. This is here because signaling needs to know the asg logical id.
     ValidatorASGLogicalId: 'validatorasg123',
+    RpcASGLogicalId: 'rpcasg123',
   },
   Cloudwatch: {
     PipelineRollbackTag: 'PipelineRollbackAlarm',
   },
 };
 
-export function getAutoscalingGroupName(shardId: string) {
-  return `shard-${shardId}-${ResourceName.ASG.Validators}`;
+export function getAutoscalingGroupName(shardId: string, tier: string = ResourceName.ASG.Validators) {
+  return `shard-${shardId}-${tier}`;
 }
 
 export function getValidatorHostName(shardId: string, valKeyNum: number) {
@@ -57,4 +61,8 @@ export function getValidatorClusterName(shardId: string) {
 
 export function getValidatorFleetClusterName(shardId: string) {
   return `Shard${shardId}-ValidatorFleetCluster`;
+}
+
+export function getRpcClusterName(shardId: string) {
+  return `Shard${shardId}-RpcCluster`;
 }

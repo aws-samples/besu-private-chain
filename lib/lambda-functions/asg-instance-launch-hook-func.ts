@@ -28,8 +28,13 @@ import { getFileAsString } from '../clients/s3Client';
 import { CLIENT_CONFIG, EBS_CONFIG } from '../constants/besu';
 import { getBootNodesWithLauchingNodeRemoved, getBase64PublicKeyInHex } from '../helper/bootnode-helper';
 import { EC2_CONFIG_DIR, EC2_DATA_DIR, EC2_PROXY_DIR } from '../constants/ecs';
+import { NodeType } from '../constants/node-type';
 
 const MAX_RETRY = 10;
+// VALIDATOR (default, for hooks deployed before NODE_ROLE existed) or RPC.
+const NODE_ROLE = (process.env.NODE_ROLE as NodeType) || NodeType.VALIDATOR;
+const IS_VALIDATOR = NODE_ROLE === NodeType.VALIDATOR;
+const DATA_VOLUME_SIZE_GB = process.env.EBS_SIZE_GB ? parseInt(process.env.EBS_SIZE_GB) : EBS_CONFIG.DEFAULT_SIZE_GB;
 
 export const handler: Handler = async (event, context) => {
   console.log('INFO: Received event: ', JSON.stringify(event));
@@ -48,7 +53,8 @@ export const handler: Handler = async (event, context) => {
   }
   console.log('InstanceId: ', instanceId);
 
-  assert(process.env.HOSTED_ZONE_ID && process.env.SHARD_ID, 'shardId and hostedZonedId env variables are required');
+  assert(process.env.SHARD_ID, 'shardId env variable is required');
+  assert(!IS_VALIDATOR || process.env.HOSTED_ZONE_ID, 'hostedZoneId env variable is required for validators');
 
   const instanceAZ = await getInstanceAZ(instanceId);
   const privateIpAddress = await getInstanceIpAddress(instanceId);
@@ -69,28 +75,34 @@ export const handler: Handler = async (event, context) => {
     // 2 - SSM
     // 3 - DNS Update / Wait.
     // 4 - Assign Role.
+    const key = assignedKey;
     const [associationId] = await Promise.all([
-      assignRoleToInstance(assignedKey.AccessRole, instanceId),
+      // Validators get the instance profile that can read their signing key; RPC nodes hold no key.
+      IS_VALIDATOR ? assignRoleToInstance(key.AccessRole, instanceId) : Promise.resolve(''),
       // Create a new volume if no volumeId is specified.
-      maybeCreateVolume(assignedKey, instanceAZ, process.env.EBS_ENCRYPTION_KEY as string),
-      updateIPAddressMapping(
-        process.env.HOSTED_ZONE_ID as string,
-        getValidatorHostName(process.env.SHARD_ID as string, assignedKey.KeyNumber),
-        privateIpAddress,
-      ),
+      maybeCreateVolume(key, instanceAZ, process.env.EBS_ENCRYPTION_KEY as string),
+      // Only validators have DNS names (static-nodes.json addresses validators by name).
+      IS_VALIDATOR
+        ? updateIPAddressMapping(
+            process.env.HOSTED_ZONE_ID as string,
+            getValidatorHostName(process.env.SHARD_ID as string, key.KeyNumber),
+            privateIpAddress,
+          )
+        : Promise.resolve(),
     ]);
-    console.log('Assigned Role, Updated DNS to IP Address ', privateIpAddress);
+    console.log(IS_VALIDATOR ? `Assigned Role, Updated DNS to IP Address ${privateIpAddress}` : 'RPC node: no role/DNS');
 
     // Get files from S3.
     const s3Bucket = process.env.BUCKET_NAME as string;
+    const bootnodesFromS3 = await getFileAsString(process.env.BOOTNODES_FILE_NAME as string, s3Bucket);
     const [genesisFile, bootnodeFile] = await Promise.all([
       getFileAsString(process.env.GENESIS_FILE_NAME as string, s3Bucket),
-      getBootNodesWithLauchingNodeRemoved(
-        getBase64PublicKeyInHex(assignedKey.PublicKey),
-        await getFileAsString(process.env.BOOTNODES_FILE_NAME as string, s3Bucket),
-      ),
-      updateKeyAssociation(assignedKey, associationId),
-      attachVolume(instanceId, assignedKey.VolumeId || '', EBS_CONFIG.DATA_VOLUME_NAME),
+      // A validator drops itself from its static nodes; an RPC node peers with every validator.
+      IS_VALIDATOR
+        ? getBootNodesWithLauchingNodeRemoved(getBase64PublicKeyInHex(key.PublicKey), bootnodesFromS3)
+        : Promise.resolve(bootnodesFromS3),
+      IS_VALIDATOR ? updateKeyAssociation(key, associationId) : Promise.resolve(key),
+      attachVolume(instanceId, key.VolumeId || '', EBS_CONFIG.DATA_VOLUME_NAME),
     ]);
     console.log('Attached Volume', assignedKey.VolumeId);
     // Upload S3 files to instance + mount volume.
@@ -99,7 +111,9 @@ export const handler: Handler = async (event, context) => {
     ssmSender.mountVolumeToInstance(EBS_CONFIG.DATA_VOLUME_NAME, EC2_DATA_DIR);
     ssmSender.createDirectoryOnInstance(EC2_PROXY_DIR);
     ssmSender.createDirectoryOnInstance(EC2_CONFIG_DIR);
-    ssmSender.uploadFileToInstance(CLIENT_CONFIG.ECC_KEY_FILE_NAME, assignedKey.KeyArn, PATH_PREFIX);
+    if (IS_VALIDATOR) {
+      ssmSender.uploadFileToInstance(CLIENT_CONFIG.ECC_KEY_FILE_NAME, assignedKey.KeyArn, PATH_PREFIX);
+    }
     ssmSender.uploadFileToInstance(CLIENT_CONFIG.GENESIS_FILE_NAME, genesisFile, PATH_PREFIX);
     ssmSender.uploadFileToInstance(CLIENT_CONFIG.BOOTNODES_FILE_NAME, bootnodeFile, PATH_PREFIX);
     await ssmSender.send();
@@ -188,17 +202,17 @@ async function assignAvailableKey(maxRetry: number, instanceId: string, instance
   // backoff until it happened to pick the right AZ (36 min observed, with the validator out of
   // consensus the whole time). Instead, re-home a free key to this AZ. It gets a fresh data volume
   // and resyncs from peers; identity is unaffected (validators load their key from Secrets
-  // Manager on every boot). Only AVAILABLE keys qualify, so a key whose owner is still
-  // terminating is never taken.
-  for (const key of await getAvailableKeysInAnyAZ()) {
+  // Manager on every boot, RPC nodes have none). Only AVAILABLE keys qualify, so a key whose owner
+  // is still terminating is never taken.
+  for (const slot of await getAvailableKeysInAnyAZ()) {
     try {
       console.log(
-        `WARN: Re-homing validator key ${key.KeyArn} from ${key.AvailabilityZone} to ${instanceAZ}; ` +
-          `it will resync from peers. Orphaned volume (delete manually once unneeded): ${key.VolumeId || 'none'}`,
+        `WARN: Re-homing ${NODE_ROLE} key ${slot.KeyArn} from ${slot.AvailabilityZone} to ${instanceAZ}; ` +
+          `it will resync from peers. Orphaned volume (delete manually once unneeded): ${slot.VolumeId || 'none'}`,
       );
-      return await rehomeKeyToInstance(key, instanceId, instanceAZ);
+      return await rehomeKeyToInstance(slot, instanceId, instanceAZ);
     } catch (error) {
-      console.log(`Error ${error} re-homing key ${key.KeyArn}`);
+      console.log(`Error ${error} re-homing key ${slot.KeyArn}`);
     }
   }
 
@@ -234,13 +248,13 @@ async function maybeCreateVolume(
     console.log(`VolumeId is '${existingVolumeId}' in DDB : Creating Volume`);
     validatorKey.VolumeId = await createVolume(
       instanceAZ,
-      EBS_CONFIG.DEFAULT_SIZE_GB,
+      DATA_VOLUME_SIZE_GB,
       EBS_CONFIG.VOLUME_TYPE,
       encryptionKeyArn,
       {
-        Name: `besu-shard-${process.env.SHARD_ID}-validator-${validatorKey.KeyNumber}-data`,
+        Name: `besu-shard-${process.env.SHARD_ID}-${IS_VALIDATOR ? 'validator' : 'rpc'}-${validatorKey.KeyNumber}-data`,
         Project: 'PrivateChain',
-        Role: 'VALIDATOR',
+        Role: NODE_ROLE,
         Shard: String(process.env.SHARD_ID),
       },
     );
