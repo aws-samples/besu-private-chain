@@ -202,6 +202,21 @@ describe('RPC tier mode (NUM_RPC_NODES=2)', () => {
     expect(validatorContainer.Command).toContain('--tx-pool-min-gas-price=0');
   });
 
+  test('optional tuning flags are env-gated', () => {
+    const tuned = resourcesOf(
+      synthValidatorTemplate({ ...CLEAN_ENV, NUM_RPC_NODES: '2', TX_POOL_MAX_PRIORITIZED: '20000', BONSAI_PARALLEL_TX: 'true', TARGET_GAS_LIMIT: '400000000' }),
+    );
+    const v: string[] = containerByName(tuned, 'blockchain-service').Command;
+    const rp: string[] = containerByName(tuned, 'rpc-service').Command;
+    for (const c of [v, rp]) {
+      expect(c).toContain('--tx-pool-max-prioritized=20000');
+      expect(c).toContain('--bonsai-parallel-tx-processing-enabled=true');
+    }
+    expect(v).toContain('--target-gas-limit=400000000');
+    expect(rp.some((c) => c.startsWith('--target-gas-limit'))).toBe(false);
+    expect(rpcContainer.Command.some((c: string) => c.startsWith('--tx-pool-max-prioritized'))).toBe(false);
+  });
+
   test('RPC instance role and hooks get no secrets, PassRole or DNS access', () => {
     const rpcPolicies = ofType(r, 'AWS::IAM::Policy').filter(([id]) => /^(rpc|RpcInstance)/i.test(id));
     expect(rpcPolicies.length).toBeGreaterThan(0);

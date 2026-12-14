@@ -1,0 +1,12 @@
+{
+  "name": "besu-private-chain-loadtest",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open-loop JSON-RPC load generator for the Besu private chain (run from inside a VPC with a PrivateLink endpoint).",
+  "type": "module",
+  "bin": { "besu-bench": "bench.mjs" },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "ethers": "6.13.4"
+  }
+}

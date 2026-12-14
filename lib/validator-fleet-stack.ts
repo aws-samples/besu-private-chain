@@ -626,10 +626,17 @@ export class ValidatorFleetInfrastructure extends Stack {
       '--metrics-enabled',
       '--metrics-protocol=opentelemetry',
       `--rpc-http-max-active-connections=${maxConnections}`,
+      // Block producers move each block's gas limit toward this target (by at most 1/1024 per
+      // block), so capacity can be raised on a running chain without a new genesis.
+      ...(isValidator && process.env.TARGET_GAS_LIMIT ? [`--target-gas-limit=${parseInt(process.env.TARGET_GAS_LIMIT)}`] : []),
       // With an RPC tier, client txs reach validators by gossip, i.e. as remote txs. Accept the
       // chain's zero gas price for those explicitly instead of relying on defaults.
       ...(this.rpcEnabled ? ['--tx-pool-min-gas-price=0'] : []),
       ...(isValidator ? [] : ['--sync-mode=FULL']),
+      // Optional tuning (verified against the 26.11.3 CLI). Blocks hold at most this many txs
+      // from the layered pool (default 10000).
+      ...(process.env.TX_POOL_MAX_PRIORITIZED ? [`--tx-pool-max-prioritized=${parseInt(process.env.TX_POOL_MAX_PRIORITIZED)}`] : []),
+      ...(process.env.BONSAI_PARALLEL_TX === 'true' ? ['--bonsai-parallel-tx-processing-enabled=true'] : []),
     ];
   }
 
