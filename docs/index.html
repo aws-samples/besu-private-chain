@@ -107,8 +107,8 @@ b,strong{font-weight:inherit}
 .aws-hero__seq{grid-column:1 / span 12;grid-row:1}
 .aws-hero__nav{grid-column:13 / span 12;grid-row:1;align-self:start;display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:max(16px,calc(var(--aws-module) / 2.5));min-height:calc(100vw / 24);padding:16px var(--aws-margin) 0 max(24px,calc(var(--aws-module) / 2));white-space:nowrap}
 .aws-hero__name{margin-right:auto;padding-left:4px;font-family:var(--aws-font-display);font-weight:500;font-size:max(18px,calc(var(--aws-body-size) * 1.25));text-decoration:none;letter-spacing:0}
-.aws-hero__nav a:not(.aws-button):not(.aws-hero__name){font-weight:500;font-size:max(15px,calc(var(--aws-body-size) * .9375));letter-spacing:0;text-decoration:none}
-.aws-hero__links{display:flex;flex-wrap:nowrap;gap:max(16px,calc(var(--aws-module) / 2.5))}
+.aws-hero__nav a:not(.aws-button):not(.aws-hero__name){font-weight:500;letter-spacing:0;text-decoration:none}
+.aws-hero__links{flex:0 1 auto;min-width:0;display:flex;flex-wrap:wrap;justify-content:flex-end;column-gap:max(16px,calc(var(--aws-module) / 2.5));row-gap:8px;font-size:max(15px,calc(var(--aws-body-size) * .9375));line-height:1.5;height:calc(1.5em + 8px);padding:4px;margin:-4px;overflow:hidden}
 .aws-hero__nav a:hover{text-decoration:underline;text-underline-offset:.2em}
 .aws-hero__copy{grid-column:2 / span 22;grid-row:2;padding-top:var(--aws-module);padding-bottom:max(40px,calc(var(--aws-module) * 1.5))}
 .aws-hero__copy .aws-headline{max-width:13em}
@@ -141,7 +141,7 @@ b,strong{font-weight:inherit}
 .aws-footer__col a:hover{text-decoration:underline;text-underline-offset:.2em}
 .aws-footer__legal{margin-top:max(40px,calc(var(--aws-module) * 1.25));padding-top:20px;border-top:1px solid currentColor;font-size:14px;letter-spacing:.02em;max-width:none}
 
-@media (max-width:1279.98px){.aws-hero__links{display:none}}
+@media (max-width:1199.98px){.aws-hero__links{display:none}}
 .aws-tabs{display:flex;flex-wrap:wrap;gap:10px;margin-top:max(32px,var(--aws-module))}
 .aws-tabs button{font-family:var(--aws-font-text);font-weight:500;font-size:var(--aws-body-size);letter-spacing:0;min-height:2.094em;padding:0 1.1em;background-color:var(--aws-white);color:var(--aws-black);border:1px solid var(--aws-black);border-radius:0;cursor:pointer}
 .aws-tabs button[aria-pressed=true]{background-color:var(--aws-black);color:var(--aws-white)}
@@ -188,7 +188,6 @@ code{font-family:"Ember Modern Mono BETA 08",Consolas,"Andale Mono",Monaco,"Cour
   </div>
   <nav class="aws-hero__nav" aria-label="Main">
     <span class="aws-hero__links">
-      <a href="#why">Why it matters</a>
       <a href="#use-cases">Use cases</a>
       <a href="#workflows">Workflow examples</a>
       <a href="#architecture">How it works</a>
