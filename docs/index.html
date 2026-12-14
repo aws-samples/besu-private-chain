@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Open-source sample code for prototyping tokenized deposits, payments, and digital assets on infrastructure you control.">
+<title>Besu Private Chain | A private Ethereum network in your own AWS account</title>
+<link rel="canonical" href="https://aws-samples.github.io/besu-private-chain/">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AWS">
+<meta property="og:title" content="Besu Private Chain: a private Ethereum network in your own AWS account">
+<meta property="og:description" content="Open-source sample code for prototyping tokenized deposits, payments, and digital assets on infrastructure you control.">
+<meta property="og:url" content="https://aws-samples.github.io/besu-private-chain/">
+<meta property="og:image" content="https://aws-samples.github.io/besu-private-chain/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Besu Private Chain: A private Ethereum network in your own AWS account">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+@font-face {font-family: "Ember Modern Display";font-style: normal;font-weight: 500;font-display: swap;src: url("fonts/EmberModernDisplayV1.1-Medium.woff2") format("woff2");}
+@font-face {font-family: "Ember Modern Display";font-style: normal;font-weight: 400;font-display: swap;src: url("fonts/EmberModernDisplay-Regular.woff2") format("woff2");}
+@font-face {font-family: "Ember Modern Text";font-style: normal;font-weight: 400;font-display: swap;src: url("fonts/EmberModernTextV1.1-Regular.woff2") format("woff2");}
+@font-face {font-family: "Ember Modern Text";font-style: normal;font-weight: 500;font-display: swap;src: url("fonts/EmberModernTextV1.1-Medium.woff2") format("woff2");}
+@font-face {font-family: "Ember Modern SemiMono Beta 08";font-style: normal;font-weight: 400;font-display: swap;src: url("fonts/EmberModernSemiMono-Regular.woff2") format("woff2");}
+@font-face {font-family: "Ember Modern SemiMono";font-style: normal;font-weight: 400;font-display: swap;src: url("fonts/EmberModernSemiMono-Regular.woff2") format("woff2");}
+@font-face {font-family: "Ember Modern SemiMono Beta 08";font-style: normal;font-weight: 500;font-display: swap;src: url("fonts/EmberModernSemiMono-Medium.woff2") format("woff2");}
+@font-face {font-family: "Ember Modern SemiMono";font-style: normal;font-weight: 500;font-display: swap;src: url("fonts/EmberModernSemiMono-Medium.woff2") format("woff2");}
+@font-face {font-family: "Ember Modern Mono BETA 08";font-style: normal;font-weight: 400;font-display: swap;src: url("fonts/EmberModernMono-Regular.woff2") format("woff2");}
+@font-face {font-family: "Ember Modern Mono";font-style: normal;font-weight: 400;font-display: swap;src: url("fonts/EmberModernMono-Regular.woff2") format("woff2");}
+@font-face {font-family: "Ember Modern Mono BETA 08";font-style: normal;font-weight: 500;font-display: swap;src: url("fonts/EmberModernMono-Medium.woff2") format("woff2");}
+@font-face {font-family: "Ember Modern Mono";font-style: normal;font-weight: 500;font-display: swap;src: url("fonts/EmberModernMono-Medium.woff2") format("woff2");}
+:root{
+  --aws-white:#FFFFFF;--aws-off-white:#F5F3EF;--aws-warm-gray:#7E7A72;--aws-black:#000000;
+  --aws-smile-orange:#FF6200;--aws-prime-blue:#0578FF;--aws-dark-blue-2:#013357;
+  --aws-bright-yellow-2:#FFDD42;--aws-bright-green-1:#6EE750;--aws-bright-pink-2:#FE7AAA;
+  --aws-font-display:"Ember Modern Display","Noto Sans","Helvetica Neue",Helvetica,Arial,sans-serif;
+  --aws-font-text:"Ember Modern Text","Noto Sans","Helvetica Neue",Helvetica,Arial,sans-serif;
+  --aws-font-semimono:"Ember Modern SemiMono Beta 08",Consolas,"Andale Mono",Monaco,"Courier New",monospace;
+  --aws-page-max:1440px;
+  --aws-module:clamp(15px,calc(100vw / 24),60px);
+  --aws-margin:max(20px,var(--aws-module));
+  --aws-gutter:max(16px,calc(var(--aws-module) / 3));
+  --aws-section-space:max(48px,calc(var(--aws-module) * 2));
+  --aws-headline-size:clamp(40px,calc(100vw * 100 / 1440),100px);
+  --aws-subhead-size:max(20px,calc(var(--aws-headline-size) * .25));
+  --aws-body-size:max(16px,calc(var(--aws-headline-size) * .16));
+  --aws-tag-size:max(13px,calc(var(--aws-body-size) * .875));
+  --aws-section-headline-size:clamp(36px,calc(100vw * 60 / 1440),60px);
+  --aws-card-headline-size:var(--aws-subhead-size);
+}
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;background-color:var(--aws-white);color:var(--aws-black);font-family:var(--aws-font-text);font-weight:400;font-size:var(--aws-body-size);line-height:1.2;letter-spacing:.02em;font-synthesis:none;-webkit-font-smoothing:antialiased}
+h1,h2,h3{margin:0;font-family:var(--aws-font-display);font-weight:500;letter-spacing:0}
+p,ul,ol,figure{margin:0}ul,ol{padding:0}
+img,svg{display:block;max-width:100%}
+a{color:inherit}
+b,strong{font-weight:inherit}
+:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+.aws-skip{position:absolute;left:var(--aws-margin);top:0;z-index:10;transform:translateY(-120%);padding:.75em 1em;background-color:var(--aws-black);color:var(--aws-white);font-weight:500;text-decoration:none}
+.aws-skip:focus{transform:none}
+
+.aws-headline{font-family:var(--aws-font-display);font-weight:500;font-size:var(--aws-h,var(--aws-headline-size));line-height:.9;letter-spacing:0;text-wrap:balance}
+.aws-subhead{font-family:var(--aws-font-display);font-weight:400;font-size:var(--aws-subhead-size);line-height:1.2;letter-spacing:.02em;text-wrap:pretty}
+.aws-body{font-size:var(--aws-body-size);line-height:1.35;letter-spacing:.02em;text-wrap:pretty}
+.aws-note{font-size:14px;line-height:1.35;letter-spacing:.02em}
+.aws-stack{--aws-h:var(--aws-headline-size);--aws-x:max(calc(var(--aws-h) * .692),calc(var(--aws-subhead-size) * 1.6));display:flex;flex-direction:column;align-items:flex-start}
+.aws-stack--section{--aws-h:var(--aws-section-headline-size)}
+.aws-stack--card{--aws-h:var(--aws-card-headline-size);--aws-x:calc(var(--aws-section-headline-size) * .692)}
+.aws-stack>*{margin:0}
+.aws-stack>.aws-tag+.aws-headline{margin-top:calc(var(--aws-x) * .5)}
+.aws-stack>.aws-headline+.aws-subhead{margin-top:calc(var(--aws-x) * .6)}
+.aws-stack>:is(.aws-headline,.aws-subhead)+.aws-body{margin-top:calc(var(--aws-x) * .5)}
+.aws-stack>.aws-body+.aws-body{margin-top:.9em}
+.aws-stack>*+.aws-actions{margin-top:calc(var(--aws-x) * .6)}
+.aws-stack--card>.aws-headline+.aws-body{margin-top:14px}
+.aws-stack--card>.aws-tag+.aws-headline{margin-top:18px}
+
+.aws-surface-white{background-color:var(--aws-white);color:var(--aws-black)}
+.aws-surface-off-white{background-color:var(--aws-off-white);color:var(--aws-black)}
+.aws-surface-black{background-color:var(--aws-black);color:var(--aws-white)}
+
+.aws-container{width:100%;max-width:var(--aws-page-max);margin-inline:auto;padding-inline:var(--aws-margin)}
+.aws-cols{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:var(--aws-gutter);row-gap:max(32px,var(--aws-module))}
+.aws-section{padding-block:var(--aws-section-space);scroll-margin-top:0}
+.aws-section-head{max-width:46em}
+.aws-rule-top{border-top:1px solid currentColor;padding-top:max(16px,calc(var(--aws-module) / 3))}
+
+.aws-actions{display:flex;flex-wrap:wrap;align-items:center;gap:max(16px,calc(var(--aws-module) / 2))}
+.aws-button{display:inline-flex;align-items:center;justify-content:center;min-height:2.094em;padding:0 1.33em;font-family:var(--aws-font-text);font-weight:500;font-size:var(--aws-body-size);line-height:1.2;letter-spacing:0;text-decoration:none;background-color:var(--aws-black);color:var(--aws-white);border:1px solid var(--aws-black);border-radius:0;cursor:pointer}
+.aws-surface-black .aws-button{background-color:var(--aws-off-white);color:var(--aws-black);border-color:var(--aws-off-white)}
+.aws-button:hover,.aws-button:focus-visible{text-decoration:underline;text-underline-offset:.2em}
+.aws-link{font-family:var(--aws-font-text);font-weight:500;font-size:var(--aws-body-size);line-height:1.2;letter-spacing:.04em;color:inherit;text-decoration:underline;text-decoration-thickness:.06em;text-underline-offset:.22em}
+.aws-tag{display:inline-block;font-family:var(--aws-font-semimono);font-weight:400;font-size:var(--aws-tag-size);line-height:1.2;letter-spacing:0;padding:.55em .8em;border:1px solid currentColor;white-space:nowrap}
+
+.aws-glyphs{position:absolute;width:0;height:0;overflow:hidden}
+.aws-block{display:block;width:100%;height:100%}
+.aws-block rect{shape-rendering:crispEdges}
+.aws-block-logo{display:block;width:100%;height:100%;min-width:30px;min-height:30px}
+.aws-blockstrip>a{display:block}
+.aws-blockstrip{display:flex;align-items:flex-start;width:100%;aspect-ratio:var(--len) / var(--depth)}
+.aws-blockstrip>*{flex:0 0 calc(100% * var(--s) / var(--len));aspect-ratio:1;height:auto}
+
+.aws-hero{display:grid;grid-template-columns:repeat(24,minmax(0,1fr))}
+.aws-hero__seq{grid-column:1 / span 12;grid-row:1}
+.aws-hero__nav{grid-column:13 / span 12;grid-row:1;align-self:start;display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:max(16px,calc(var(--aws-module) / 2.5));min-height:calc(100vw / 24);padding:16px var(--aws-margin) 0 max(24px,calc(var(--aws-module) / 2));white-space:nowrap}
+.aws-hero__name{margin-right:auto;padding-left:4px;font-family:var(--aws-font-display);font-weight:500;font-size:max(18px,calc(var(--aws-body-size) * 1.25));text-decoration:none;letter-spacing:0}
+.aws-hero__nav a:not(.aws-button):not(.aws-hero__name){font-weight:500;font-size:max(15px,calc(var(--aws-body-size) * .9375));letter-spacing:0;text-decoration:none}
+.aws-hero__links{display:flex;flex-wrap:nowrap;gap:max(16px,calc(var(--aws-module) / 2.5))}
+.aws-hero__nav a:hover{text-decoration:underline;text-underline-offset:.2em}
+.aws-hero__copy{grid-column:2 / span 22;grid-row:2;padding-top:var(--aws-module);padding-bottom:max(40px,calc(var(--aws-module) * 1.5))}
+.aws-hero__copy .aws-headline{max-width:13em}
+.aws-hero__copy .aws-subhead{max-width:30em}
+
+
+.aws-cards{margin-top:max(40px,calc(var(--aws-module) * 1.25))}
+.aws-card{grid-column:span 4}
+.aws-card .aws-tag{font-size:13px}
+
+
+.aws-split{align-items:start}
+.aws-split__media{grid-column:1 / span 6}
+.aws-split__text{grid-column:8 / span 5}
+.aws-arch__text{grid-column:1 / span 8}
+.aws-subhead+.aws-subhead{margin-top:.75em}
+
+
+
+.aws-footer{border-top:1px solid var(--aws-white);padding-block:max(48px,calc(var(--aws-module) * 1.5)) max(32px,var(--aws-module))}
+.aws-footer__brand{grid-column:span 6}
+.aws-footer__logo{--_file:calc(64px / .6399);display:block;width:var(--_file);height:auto;margin:calc(var(--_file) * -.1147) calc(var(--_file) * -.1804) calc(var(--_file) * -.1121) calc(var(--_file) * -.1797)}
+.aws-footer__logo+.aws-name{margin-top:max(24px,calc(var(--aws-module) / 2))}
+.aws-footer__brand .aws-name{font-family:var(--aws-font-display);font-weight:500;font-size:var(--aws-subhead-size);line-height:1.1}
+.aws-footer__brand .aws-body{margin-top:16px;max-width:34em}
+.aws-footer__col{grid-column:span 3}
+.aws-footer__col h2{font-family:var(--aws-font-text);font-weight:500;font-size:var(--aws-body-size);line-height:1.2;letter-spacing:0}
+.aws-footer__col ul{list-style:none;margin-top:16px;display:grid;gap:12px}
+.aws-footer__col a{text-decoration:none;font-size:15px}
+.aws-footer__col a:hover{text-decoration:underline;text-underline-offset:.2em}
+.aws-footer__legal{margin-top:max(40px,calc(var(--aws-module) * 1.25));padding-top:20px;border-top:1px solid currentColor;font-size:14px;letter-spacing:.02em;max-width:none}
+
+@media (max-width:1279.98px){.aws-hero__links{display:none}}
+.aws-tabs{display:flex;flex-wrap:wrap;gap:10px;margin-top:max(32px,var(--aws-module))}
+.aws-tabs button{font-family:var(--aws-font-text);font-weight:500;font-size:var(--aws-body-size);letter-spacing:0;min-height:2.094em;padding:0 1.1em;background-color:var(--aws-white);color:var(--aws-black);border:1px solid var(--aws-black);border-radius:0;cursor:pointer}
+.aws-tabs button[aria-pressed=true]{background-color:var(--aws-black);color:var(--aws-white)}
+.aws-tabs button:hover{text-decoration:underline;text-underline-offset:.2em}
+.aws-case{margin-top:max(28px,calc(var(--aws-module) * .6))}
+.aws-case .aws-subhead{max-width:36em}
+.aws-flow{list-style:none;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--aws-gutter);margin:max(24px,calc(var(--aws-module) * .5)) 0 max(24px,calc(var(--aws-module) * .5))}
+.aws-flow li{background-color:var(--aws-off-white);border-top:1px solid var(--aws-black);padding:18px 18px 22px;min-height:110px;display:flex;flex-direction:column;gap:14px;font-family:var(--aws-font-display);font-weight:500;font-size:var(--aws-subhead-size);line-height:1.1}
+.aws-flow li span{font-family:var(--aws-font-semimono);font-weight:400;font-size:13px}
+.aws-flow li b{font-weight:500}
+@supports (grid-template-rows:subgrid){.aws-flow li{display:grid;grid-row:span 3;grid-template-rows:subgrid;row-gap:14px;align-content:start}.aws-flow li p{margin-top:-4px}}
+.aws-flow li p{margin-top:-4px;font-family:var(--aws-font-text);font-weight:400;font-size:var(--aws-body-size);line-height:1.4}
+.aws-cards--4 .aws-card{grid-column:span 3}
+code{font-family:"Ember Modern Mono BETA 08",Consolas,"Andale Mono",Monaco,"Courier New",monospace;font-size:.9em;letter-spacing:0;background-color:var(--aws-off-white);padding:.1em .3em}
+.aws-surface-off-white code{background-color:var(--aws-white)}
+.aws-note a{color:inherit;text-underline-offset:.18em}
+@media (max-width:1023.98px){
+  .aws-cards--4 .aws-card{grid-column:span 6}
+  .aws-flow{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .aws-split__media,.aws-split__text,.aws-split>*{grid-column:1 / -1}
+  
+  .aws-footer__brand{grid-column:span 12}
+  .aws-footer__col{grid-column:span 6}
+}
+@media (max-width:767.98px){
+  .aws-hero{grid-template-columns:minmax(0,1fr)}
+  .aws-hero__nav{grid-column:1;grid-row:1;padding:16px var(--aws-margin)}
+  .aws-hero__seq{grid-column:1;grid-row:2}
+  .aws-hero__copy{grid-column:1;grid-row:3;padding:max(32px,var(--aws-module)) var(--aws-margin) 40px}
+  .aws-flow{grid-template-columns:minmax(0,1fr)}
+  
+  .aws-footer__col{grid-column:span 12}
+}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body id="top">
+<svg class="aws-glyphs" aria-hidden="true" focusable="false"><symbol id="aws-glyph-chain-2" viewBox="0 0 150 150"><path d="M104.273 77.9551C98.6908 77.9551 93.6233 80.1526 89.8808 83.7276C86.0983 87.5851 80.8284 89.9801 75.0009 89.9801C69.1734 89.9801 63.9034 87.5851 60.1208 83.7276C56.3784 80.1551 51.3134 77.9576 45.7309 77.9576C34.2159 77.9576 24.8809 87.2926 24.8809 98.8076C24.8809 110.323 34.2159 119.658 45.7309 119.658C51.3084 119.658 56.3684 117.463 60.1109 113.898C63.8959 110.033 69.1684 107.63 75.0059 107.63C80.8433 107.63 86.1159 110.03 89.9008 113.895C93.6409 117.463 98.7033 119.655 104.281 119.655C115.796 119.655 125.131 110.32 125.131 98.8051C125.131 87.2901 115.796 77.9551 104.281 77.9551H104.273Z" fill="#000000"/><path d="M104.273 31.0957C98.6908 31.0957 93.6234 33.2932 89.8809 36.8682C86.0984 40.7257 80.8284 43.1207 75.0009 43.1207C69.1734 43.1207 63.9034 40.7257 60.1209 36.8682C56.3784 33.2957 51.3134 31.0982 45.7309 31.0982C34.2159 31.0982 24.8809 40.4332 24.8809 51.9482C24.8809 63.4632 34.2159 72.7982 45.7309 72.7982C51.3084 72.7982 56.3684 70.6032 60.1109 67.0382C63.8959 63.1732 69.1684 60.7707 75.0059 60.7707C80.8434 60.7707 86.1159 63.1707 89.9009 67.0357C93.6409 70.6032 98.7033 72.7957 104.281 72.7957C115.796 72.7957 125.131 63.4607 125.131 51.9457C125.131 40.4307 115.796 31.0957 104.281 31.0957H104.273Z" fill="#000000"/></symbol><symbol id="aws-glyph-chain-3" viewBox="0 0 150 150"><path d="M121.543 90.0049C121.27 89.7367 120.997 89.4686 120.748 89.1806C117.377 85.2755 115.337 80.191 115.337 74.6274C115.337 69.0639 117.377 63.9795 120.748 60.0743C120.999 59.7863 121.27 59.5157 121.543 59.25C125.823 55.0594 128.427 49.1631 128.241 42.6562C127.903 30.9133 118.355 21.3577 106.618 21.0101C100.112 20.819 94.2131 23.4183 90.0177 27.6958C89.767 27.9515 89.5137 28.2097 89.2407 28.4456C85.3283 31.8493 80.2168 33.9123 74.6237 33.9123C69.0307 33.9123 63.9143 31.8468 59.9994 28.4406C59.7288 28.2048 59.4781 27.9515 59.2273 27.6958C55.0344 23.4158 49.1335 20.8165 42.6269 21.0101C30.8872 21.3602 21.342 30.9183 21.0094 42.6586C20.8232 49.1631 23.4298 55.0619 27.7096 59.25C27.9827 59.5182 28.2558 59.7863 28.504 60.0743C31.8727 63.9795 33.9109 69.0639 33.9109 74.625C33.9109 80.1861 31.8727 85.2705 28.504 89.1757C28.2558 89.4636 27.9827 89.7318 27.7096 89.9999C23.4273 94.1881 20.8232 100.087 21.0094 106.594C21.3445 118.334 30.8897 127.892 42.6269 128.24C49.1211 128.433 55.0121 125.844 59.205 121.581C59.4731 121.311 59.7387 121.038 60.0267 120.789C63.9366 117.396 69.0406 115.34 74.6237 115.34C80.2069 115.34 85.3034 117.393 89.2134 120.782C89.5038 121.033 89.7719 121.306 90.04 121.579C94.233 125.842 100.121 128.431 106.616 128.24C118.353 127.892 127.901 118.337 128.238 106.596C128.424 100.092 125.823 94.1931 121.54 90.0024L121.543 90.0049ZM96.775 74.5977C96.775 86.693 86.9717 96.4969 74.877 96.4969C62.7823 96.4969 52.9789 86.693 52.9789 74.5977C52.9789 62.5023 62.7823 52.6984 74.877 52.6984C86.9717 52.6984 96.775 62.5023 96.775 74.5977Z" fill="#000000"/></symbol></svg>
+<a class="aws-skip" href="#main">Skip to content</a>
+
+<header class="aws-hero aws-surface-off-white">
+  <div class="aws-hero__seq">
+    <div class="aws-blockstrip" style="--len:12;--depth:6"><a href="#top" style="--s:2"><img class="aws-block-logo" src="assets/logos/AWS_Logo_Block_RGB_2c_Black.svg" alt="AWS"></a><svg class="aws-block" viewBox="0 0 150 150" aria-hidden="true" focusable="false" style="--s:4"><rect width="150" height="150" fill="#0578FF"/><use href="#aws-glyph-chain-2"/></svg><svg class="aws-block" viewBox="0 0 150 150" aria-hidden="true" focusable="false" style="--s:6"><rect width="150" height="150" fill="#FF6200"/><use href="#aws-glyph-chain-3"/></svg></div>
+  </div>
+  <nav class="aws-hero__nav" aria-label="Main">
+    <span class="aws-hero__links">
+      <a href="#why">Why it matters</a>
+      <a href="#use-cases">Use cases</a>
+      <a href="#workflows">Workflow examples</a>
+      <a href="#architecture">How it works</a>
+    </span>
+    <a class="aws-button" href="https://github.com/aws-samples/besu-private-chain">View on GitHub</a>
+  </nav>
+  <div class="aws-hero__copy aws-stack" id="main">
+    <p class="aws-tag">Besu Private Chain on AWS</p>
+    <h1 class="aws-headline">A private Ethereum network in your own AWS account</h1>
+    <p class="aws-subhead">Open-source sample code for prototyping tokenized deposits, payments, and digital assets on infrastructure you control.</p>
+    <div class="aws-actions">
+      <a class="aws-button" href="#workflows">See example workflows</a>
+      <a class="aws-link" href="https://github.com/aws-samples/besu-private-chain">View the code on GitHub</a>
+    </div>
+  </div>
+</header>
+
+<main>
+
+<section class="aws-section aws-surface-black" id="why" aria-labelledby="why-h">
+  <div class="aws-container">
+    <div class="aws-stack aws-stack--section aws-section-head">
+      <h2 class="aws-headline" id="why-h">Your network, your rules</h2>
+    </div>
+    <div class="aws-cols aws-cards">
+      <article class="aws-card aws-rule-top aws-stack aws-stack--card"><h3 class="aws-headline">You stay in control</h3><p class="aws-body">The network runs in your AWS account. You decide who joins, where data lives, and how it’s operated.</p></article>
+      <article class="aws-card aws-rule-top aws-stack aws-stack--card"><h3 class="aws-headline">Private by default</h3><p class="aws-body">Only your applications can reach the network, and only through AWS PrivateLink.</p></article>
+      <article class="aws-card aws-rule-top aws-stack aws-stack--card"><h3 class="aws-headline">Built to stay up</h3><p class="aws-body">Failed validators recover on their own, updates roll out without downtime, and alarms flag problems early.</p></article>
+    </div>
+  </div>
+</section>
+
+<section class="aws-section aws-surface-off-white" id="use-cases" aria-labelledby="uc-h">
+  <div class="aws-container">
+    <div class="aws-stack aws-stack--section aws-section-head">
+      <p class="aws-tag">Use cases</p>
+      <h2 class="aws-headline" id="uc-h">What you can prototype</h2>
+      <p class="aws-subhead">Deploy standard Ethereum smart contracts and connect your own applications.</p>
+    </div>
+    <div class="aws-cols aws-cards">
+      <article class="aws-card aws-rule-top aws-stack aws-stack--card"><h3 class="aws-headline">Tokenized deposits</h3><p class="aws-body">Commercial bank money on chain, with rules for how it moves.</p></article>
+            <article class="aws-card aws-rule-top aws-stack aws-stack--card"><h3 class="aws-headline">Securities settlement</h3><p class="aws-body">Issue tokenized securities and settle trades with delivery versus payment (DvP).</p></article>
+      <article class="aws-card aws-rule-top aws-stack aws-stack--card"><h3 class="aws-headline">Collateral mobility</h3><p class="aws-body">Pledge, top up, and release tokenized collateral at any hour.</p></article>
+    </div>
+  </div>
+</section>
+
+<section class="aws-section aws-surface-white" id="workflows" aria-labelledby="wf-h">
+  <div class="aws-container">
+    <div class="aws-stack aws-stack--section aws-section-head">
+      <p class="aws-tag">Workflow examples</p>
+      <h2 class="aws-headline" id="wf-h">See how a transaction could flow</h2>
+    </div>
+    <div class="aws-tabs" role="group" aria-label="Choose a workflow">
+      <button type="button" aria-pressed="true" data-case="0">Tokenized deposits</button>
+      <button type="button" aria-pressed="false" data-case="1">Securities settlement</button>
+      <button type="button" aria-pressed="false" data-case="2">Collateral mobility</button>
+    </div>
+    <div class="aws-case" aria-live="polite">
+      <p class="aws-subhead" id="case-desc">Deposit tokens move between accounts and stay in step with the bank’s core ledger.</p>
+      <ol class="aws-flow" id="workflow">
+        <li><span>01</span><b>Record the deposit</b><p>A customer deposits money at the bank, and the bank’s core ledger records it as usual.</p></li><li><span>02</span><b>Mint the token</b><p>A smart contract issues deposit tokens equal to the deposit, so every token is backed one to one.</p></li><li><span>03</span><b>Transfer domestically or cross-border</b><p>Tokens move between accounts on the network in seconds, under rules the bank sets in code.</p></li><li><span>04</span><b>Redeem and reconcile</b><p>Redeemed tokens are burned and paid out as money, and the bank checks that its ledger and the network match.</p></li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<section class="aws-section aws-surface-black" id="architecture" aria-labelledby="arch-h">
+  <div class="aws-container aws-cols aws-split">
+    <div class="aws-split__text aws-arch__text aws-stack aws-stack--section">
+      <p class="aws-tag">How it works</p>
+      <h2 class="aws-headline" id="arch-h">Four validators, one isolated network</h2>
+      <p class="aws-subhead">The validators agree on every block with IBFT 2.0 consensus, and your applications reach them only through AWS PrivateLink.</p>
+      <p class="aws-subhead">The AWS Cloud Development Kit (AWS&nbsp;CDK) automates deployment into your account.</p>
+    </div>
+  </div>
+</section>
+
+
+</main>
+
+<footer class="aws-footer aws-surface-black">
+  <div class="aws-container">
+    <div class="aws-cols">
+      <div class="aws-footer__brand">
+        <img class="aws-footer__logo" src="assets/logos/AWS_Logo_Primary_RGB_2c_White.svg" alt="AWS">
+        <p class="aws-name">Besu Private Chain</p>
+        <p class="aws-body">Explore, experiment, and prototype.</p>
+      </div>
+      <nav class="aws-footer__col" aria-label="Resources">
+        <h2>Resources</h2>
+        <ul>
+          <li><a href="https://github.com/aws-samples/besu-private-chain">Besu Private Chain repository</a></li>
+          <li><a href="https://github.com/aws-samples/sample-tokenized-deposits-settlement">Tokenized deposits settlement sample</a></li>
+          <li><a href="https://aws-samples.github.io/aws-digital-asset-samples/">Digital asset samples on AWS</a></li>
+          <li><a href="https://docs.besu-eth.org/private-networks">Besu private network docs</a></li>
+        </ul>
+      </nav>
+      <nav class="aws-footer__col" aria-label="On this page">
+        <h2>On this page</h2>
+        <ul>
+          <li><a href="#why">Why it matters</a></li>
+          <li><a href="#use-cases">Use cases</a></li>
+          <li><a href="#workflows">Workflow examples</a></li>
+          <li><a href="#architecture">How it works</a></li>
+        </ul>
+      </nav>
+    </div>
+    <p class="aws-footer__legal">© 2026, Amazon Web Services, Inc. or its affiliates. All rights reserved.</p>
+  </div>
+</footer>
+<script>
+const cases=[["Deposit tokens move between accounts and stay in step with the bank’s core ledger.", [["Record the deposit", "A customer deposits money at the bank, and the bank’s core ledger records it as usual."], ["Mint the token", "A smart contract issues deposit tokens equal to the deposit, so every token is backed one to one."], ["Transfer domestically or cross-border", "Tokens move between accounts on the network in seconds, under rules the bank sets in code."], ["Redeem and reconcile", "Redeemed tokens are burned and paid out as money, and the bank checks that its ledger and the network match."]]], ["Cash and securities change hands together, or not at all.", [["Agree on the trade", "The buyer and seller agree on price and quantity, as they do today."], ["Lock the cash and the securities", "Both sides commit their assets to a smart contract, so neither can be moved elsewhere."], ["Execute the exchange", "The contract swaps cash for securities in one transaction. Both move, or neither does."], ["Confirm settlement", "Both parties see the same final record, with no separate matching step."]]], ["Collateral moves to a counterparty in seconds, then returns when the obligation is settled.", [["Tokenize the collateral", "Bonds, cash, or fund units are represented as tokens on the network."], ["Pledge to the counterparty", "A smart contract locks the tokens against a loan or trade, so the counterparty knows it’s secured."], ["Top up or substitute", "If values change, add collateral or swap one asset for another without unwinding the pledge."], ["Release and reconcile", "When the obligation is settled, the contract releases the tokens and both sides’ records match."]]]];
+document.querySelectorAll('[data-case]').forEach(b=>b.addEventListener('click',()=>{const c=cases[Number(b.dataset.case)];document.querySelectorAll('[data-case]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));document.getElementById('case-desc').textContent=c[0];document.getElementById('workflow').replaceChildren(...c[1].map(([t,x],i)=>{const d=document.createElement('li');const n=document.createElement('span');n.textContent='0'+(i+1);const h=document.createElement('b');h.textContent=t;const q=document.createElement('p');q.textContent=x;d.append(n,h,q);return d}))}));
+</script>
+</body>
+</html>
