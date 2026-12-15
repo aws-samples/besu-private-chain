@@ -19,6 +19,8 @@ import {
   getInstanceAZ,
   attachVolume,
   createVolume,
+  findLatestSnapshot,
+  tagResource,
 } from '../clients/ec2Client';
 import { sendLifecycleHookFailure, sendLifecycleHookSuccess } from '../clients/ec2AutoScalingClient';
 import { updateIPAddressMapping } from '../clients/route53Client';
@@ -29,12 +31,15 @@ import { CLIENT_CONFIG, EBS_CONFIG } from '../constants/besu';
 import { getBootNodesWithLauchingNodeRemoved, getBase64PublicKeyInHex } from '../helper/bootnode-helper';
 import { EC2_CONFIG_DIR, EC2_DATA_DIR, EC2_PROXY_DIR } from '../constants/ecs';
 import { NodeType } from '../constants/node-type';
+import { DataVolumeIdentity, dataVolumeTags, networkIdFor, snapshotLineageTags } from '../helper/volume-helper';
 
 const MAX_RETRY = 10;
 // VALIDATOR (default, for hooks deployed before NODE_ROLE existed) or RPC.
 const NODE_ROLE = (process.env.NODE_ROLE as NodeType) || NodeType.VALIDATOR;
 const IS_VALIDATOR = NODE_ROLE === NodeType.VALIDATOR;
 const DATA_VOLUME_SIZE_GB = process.env.EBS_SIZE_GB ? parseInt(process.env.EBS_SIZE_GB) : EBS_CONFIG.DEFAULT_SIZE_GB;
+// New data volumes start from the node's latest DLM snapshot when one exists (default on).
+const RESTORE_FROM_SNAPSHOT = process.env.RESTORE_FROM_SNAPSHOT !== 'false';
 
 export const handler: Handler = async (event, context) => {
   console.log('INFO: Received event: ', JSON.stringify(event));
@@ -200,17 +205,25 @@ async function assignAvailableKey(maxRetry: number, instanceId: string, instance
   // The ASG picks the replacement's AZ to balance the group, not to match the free key's volume:
   // with 4 validators in 3 AZs it often lands elsewhere. Abandoning here made the ASG retry with
   // backoff until it happened to pick the right AZ (36 min observed, with the validator out of
-  // consensus the whole time). Instead, re-home a free key to this AZ. It gets a fresh data volume
-  // and resyncs from peers; identity is unaffected (validators load their key from Secrets
+  // consensus the whole time). Instead, re-home a free key to this AZ. Its new data volume is
+  // restored from the node's latest snapshot when one exists (else blank), and it catches up from
+  // peers; identity is unaffected (validators load their key from Secrets
   // Manager on every boot, RPC nodes have none). Only AVAILABLE keys qualify, so a key whose owner
   // is still terminating is never taken.
   for (const slot of await getAvailableKeysInAnyAZ()) {
     try {
       console.log(
-        `WARN: Re-homing ${NODE_ROLE} key ${slot.KeyArn} from ${slot.AvailabilityZone} to ${instanceAZ}; ` +
-          `it will resync from peers. Orphaned volume (delete manually once unneeded): ${slot.VolumeId || 'none'}`,
+        `WARN: Re-homing ${NODE_ROLE} key ${slot.KeyArn} from ${slot.AvailabilityZone} to ${instanceAZ}. ` +
+          `Orphaned volume (delete manually once unneeded): ${slot.VolumeId || 'none'}`,
       );
-      return await rehomeKeyToInstance(slot, instanceId, instanceAZ);
+      const rehomed = await rehomeKeyToInstance(slot, instanceId, instanceAZ);
+      if (slot.VolumeId) {
+        // Mark it so clean-up can find it; best effort.
+        await tagResource(slot.VolumeId, { Orphaned: new Date().toISOString().slice(0, 10) }).catch((e) =>
+          console.log(`Could not tag orphaned volume ${slot.VolumeId}: ${e}`),
+        );
+      }
+      return rehomed;
     } catch (error) {
       console.log(`Error ${error} re-homing key ${slot.KeyArn}`);
     }
@@ -243,27 +256,56 @@ async function maybeCreateVolume(
   instanceAZ: string,
   encryptionKeyArn: string,
 ): Promise<void> {
+  const identity: DataVolumeIdentity = {
+    shardId: String(process.env.SHARD_ID),
+    role: NODE_ROLE,
+    keyNumber: validatorKey.KeyNumber,
+    networkId: networkIdFor(process.env.GENESIS_FILE_NAME as string),
+  };
+  const tags = dataVolumeTags(identity);
   const existingVolumeId = validatorKey.VolumeId;
-  if (!existingVolumeId || existingVolumeId == '') {
-    console.log(`VolumeId is '${existingVolumeId}' in DDB : Creating Volume`);
-    validatorKey.VolumeId = await createVolume(
-      instanceAZ,
-      DATA_VOLUME_SIZE_GB,
-      EBS_CONFIG.VOLUME_TYPE,
-      encryptionKeyArn,
-      {
-        Name: `besu-shard-${process.env.SHARD_ID}-${IS_VALIDATOR ? 'validator' : 'rpc'}-${validatorKey.KeyNumber}-data`,
-        Project: 'PrivateChain',
-        Role: NODE_ROLE,
-        Shard: String(process.env.SHARD_ID),
-      },
-    );
-    validatorKey.AvailabilityZone = instanceAZ;
-    console.log(`Created Volume Id = ${validatorKey.VolumeId}`);
-    await updateVolumeIdAndAZ(validatorKey);
-  } else {
+  if (existingVolumeId) {
     console.log(`VolumeId is '${existingVolumeId}' in DDB : Skipping Create Volume`);
+    // Volumes created before the Network tag existed get it now, so their future snapshots can be
+    // restored. Best effort: the node still boots if tagging fails.
+    await tagResource(existingVolumeId, tags).catch((e) => console.log(`Could not tag ${existingVolumeId}: ${e}`));
+    return;
   }
+
+  validatorKey.VolumeId = await createDataVolume(identity, tags, instanceAZ, encryptionKeyArn);
+  validatorKey.AvailabilityZone = instanceAZ;
+  console.log(`Created Volume Id = ${validatorKey.VolumeId}`);
+  await updateVolumeIdAndAZ(validatorKey);
+}
+
+/**
+ * Restore from the node's newest snapshot (same Name/Role/Shard/Network tags) so it only syncs
+ * blocks produced since then. Falls back to a blank volume (full sync from peers) if there is no
+ * snapshot or the restore fails, e.g. the snapshot's KMS key is gone.
+ */
+async function createDataVolume(
+  identity: DataVolumeIdentity,
+  tags: Record<string, string>,
+  instanceAZ: string,
+  encryptionKeyArn: string,
+): Promise<string> {
+  if (RESTORE_FROM_SNAPSHOT) {
+    try {
+      const snapshot = await findLatestSnapshot(snapshotLineageTags(identity));
+      if (snapshot) {
+        const size = Math.max(DATA_VOLUME_SIZE_GB, snapshot.VolumeSize ?? 0);
+        console.log(
+          `Restoring data volume from snapshot ${snapshot.SnapshotId} (taken ${snapshot.StartTime?.toISOString()}); ` +
+            'the node syncs the remaining blocks from peers.',
+        );
+        return await createVolume(instanceAZ, size, EBS_CONFIG.VOLUME_TYPE, encryptionKeyArn, tags, snapshot.SnapshotId);
+      }
+      console.log(`No snapshot found for ${tags.Name} on network ${identity.networkId}: creating a blank volume.`);
+    } catch (error) {
+      console.log(`WARN: Snapshot restore failed (${error}): creating a blank volume instead.`);
+    }
+  }
+  return await createVolume(instanceAZ, DATA_VOLUME_SIZE_GB, EBS_CONFIG.VOLUME_TYPE, encryptionKeyArn, tags);
 }
 
 //Generate random number from 0 to < max.

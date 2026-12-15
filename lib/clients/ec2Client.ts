@@ -1,6 +1,7 @@
 import {
   AssociateIamInstanceProfileCommand,
   AttachVolumeCommand,
+  CreateTagsCommand,
   CreateVolumeCommand,
   AttachVolumeCommandOutput,
   CreateVolumeCommandOutput,
@@ -12,9 +13,9 @@ import {
   DescribeSnapshotsCommand,
   DescribeVolumesCommand,
   EC2Client,
-  Snapshot,
   VolumeType
 } from '@aws-sdk/client-ec2';
+import { SnapshotCandidate, pickLatestSnapshot } from '../helper/volume-helper';
 
 // Export for unit testing.
 export const ec2Client = new EC2Client({});
@@ -165,40 +166,37 @@ export async function describeInstances(instanceIds: string[]): Promise<Describe
   return await ec2Client.send(describeInstancesCommand);
 }
 
-export async function getMostRecentSnapshotId(
-  snapshotTagKey: string,
-  snapshotTagValue: string,
-  minVolumeSize: number,
-): Promise<string> {
-  const describeSnapshotsCommand = new DescribeSnapshotsCommand({
-    OwnerIds: ['self'],
-    Filters: [
-      { Name: `tag:${snapshotTagKey}`, Values: [snapshotTagValue] },
-      { Name: 'status', Values: ['completed'] },
-    ],
-    MaxResults: 300,
-  });
-  const commandOutput = await ec2Client.send(describeSnapshotsCommand);
-  if (!commandOutput || !commandOutput.Snapshots) {
-    throw new Error(`DescribeSnapshots returned empty response: ${JSON.stringify(commandOutput)}`);
-  }
+/**
+ * Newest completed snapshot of this account that carries every lineage tag (see
+ * helper/volume-helper.ts), or undefined.
+ */
+export async function findLatestSnapshot(lineage: Record<string, string>): Promise<SnapshotCandidate | undefined> {
+  const snapshots: SnapshotCandidate[] = [];
+  let nextToken: string | undefined;
+  do {
+    const out = await ec2Client.send(
+      new DescribeSnapshotsCommand({
+        OwnerIds: ['self'],
+        Filters: [
+          ...Object.entries(lineage).map(([k, v]) => ({ Name: `tag:${k}`, Values: [v] })),
+          { Name: 'status', Values: ['completed'] },
+        ],
+        NextToken: nextToken,
+      }),
+    );
+    snapshots.push(...((out.Snapshots ?? []) as SnapshotCandidate[]));
+    nextToken = out.NextToken;
+  } while (nextToken);
+  return pickLatestSnapshot(snapshots, lineage);
+}
 
-  if (commandOutput.Snapshots.length == 0) {
-    console.log(`WARN : No Snapshots Available with Tag Name:${snapshotTagValue}`);
-    return '';
-  }
-  // Find most recent.
-  let bestSnapshot = null;
-  const snapshots = commandOutput.Snapshots as Array<Snapshot>;
-  for (const snapshot of snapshots) {
-    if (snapshot.StartTime && snapshot.StartTime > (bestSnapshot?.StartTime ?? 0)) {
-      // Filter out root volume snapshots. TODO : Remove when root volumes are not tagged.
-      if ((snapshot.VolumeSize ?? 0) >= minVolumeSize) {
-        bestSnapshot = snapshot;
-      }
-    }
-  }
-  return bestSnapshot ? (bestSnapshot.SnapshotId as string) : '';
+export async function tagResource(resourceId: string, tags: Record<string, string>): Promise<void> {
+  await ec2Client.send(
+    new CreateTagsCommand({
+      Resources: [resourceId],
+      Tags: Object.entries(tags).map(([Key, Value]) => ({ Key, Value })),
+    }),
+  );
 }
 
 export async function createVolume(
@@ -207,11 +205,14 @@ export async function createVolume(
   volumeType: string,
   encryptionKeyArn: string,
   tags: Record<string, string> = {},
+  // Restore from this snapshot (Size must be >= the snapshot's size).
+  snapshotId?: string,
 ): Promise<string> {
   const createVolumeCommand = new CreateVolumeCommand({
     AvailabilityZone: availabilityZone,
     Encrypted: true,
     Size: sizeInGB,
+    ...(snapshotId ? { SnapshotId: snapshotId } : {}),
     VolumeType: volumeType as VolumeType,
     KmsKeyId: encryptionKeyArn,
     // Data volumes outlive instances and stacks (by design); tag them so they can be traced.

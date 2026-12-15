@@ -794,6 +794,7 @@ export class ValidatorFleetInfrastructure extends Stack {
       genesisFileName: getGenesisFileName(this.ValidatorECCKeySet.keys().map(String)),
       bootnodesFileName: getBootnodesFileName(this.ValidatorECCKeySet.keys().map(String)),
       ebsEncryptionKeyArn: this.ebsVolumeEncryptionKey.keyArn,
+      restoreFromSnapshot: process.env.RESTORE_FROM_SNAPSHOT !== 'false',
       nodeRole: NodeType.RPC,
       ebsSizeGb: this.rpc.ebsSizeGb,
       // EBS key (volumes), table key (slots), config bucket key (genesis / static-nodes objects).
@@ -1163,6 +1164,7 @@ export class ValidatorFleetInfrastructure extends Stack {
       genesisFileName: getGenesisFileName(this.ValidatorECCKeySet.keys().map(String)),
       bootnodesFileName: getBootnodesFileName(this.ValidatorECCKeySet.keys().map(String)),
       ebsEncryptionKeyArn: this.ebsVolumeEncryptionKey.keyArn,
+      restoreFromSnapshot: process.env.RESTORE_FROM_SNAPSHOT !== 'false',
     });
 
     this.launchHookEventRule = new Rule(this, 'LaunchEventRule', {
