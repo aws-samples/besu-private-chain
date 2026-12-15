@@ -60,16 +60,16 @@ source .env
 ```
 
 ### Upload a Hyperledger Besu Docker Image
-As the node runner is configured to run in an isolated VPC with no internet access, it's up to you to provide the docker image of Besu you would like to use in Amazon Elastic Container Repository (ECR). This node runner was tested to work with Besu 24.7.0 : https://github.com/hyperledger/besu/releases/tag/24.7.0
+As the node runner is configured to run in an isolated VPC with no internet access, it's up to you to provide the docker image of Besu you would like to use in Amazon Elastic Container Repository (ECR). The Besu version is pinned via `BESU_IMAGE_TAG` in your `.env` (default `26.11.3`, see `lib/constants/besu.ts`), so every validator runs the same release. Push the image to ECR under that same tag.
 
-Ensure the $AWS_ACCOUNT_ID variable is set in your .env file from the previous step, and execute the following steps to download the latest besu docker image and upload it into your ECR.
+Ensure the $AWS_ACCOUNT_ID and $BESU_IMAGE_TAG variables are set in your .env file from the previous step, and execute the following steps to download the pinned besu docker image and upload it into your ECR.
 
    ```bash
-   docker pull --platform linux/arm64 hyperledger/besu
-   docker tag hyperledger/besu:latest $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/besu:latest
+   docker pull --platform linux/arm64 hyperledger/besu:$BESU_IMAGE_TAG
+   docker tag hyperledger/besu:$BESU_IMAGE_TAG $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/besu:$BESU_IMAGE_TAG
    aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com
    aws ecr create-repository --repository-name besu
-   docker push $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/besu:latest
+   docker push $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/besu:$BESU_IMAGE_TAG
    ```
 
 When specifying `--platform` make sure to use the platform corresponding to the instance type in your `.env`, e.g. `linux/arm64` for Graviton instances. 
@@ -276,4 +276,35 @@ To remove all resources deployed by this project and avoid ongoing charges, foll
      ```
    - Confirm the destruction when prompted
 
-**Note:** Be cautious when deleting resources. Make sure you don't need any of the data before proceeding with the cleanup.
+3. Delete the nodes' data volumes:
+   - Each validator keeps its chain data on an EBS volume that the instance launch hook creates outside CloudFormation, so that a replacement instance can reattach it. `cdk destroy` therefore does not delete these volumes; they stay in the `available` state and keep incurring charges.
+   - List them first (replace the region and shard ID with yours) and check they are the ones you expect:
+     ```bash
+     aws ec2 describe-volumes --region us-east-1 \
+       --filters Name=tag:Project,Values=PrivateChain Name=tag:Shard,Values=1 Name=status,Values=available \
+       --query 'Volumes[].[VolumeId,AvailabilityZone,Tags[?Key==`Name`]|[0].Value]' --output table
+     ```
+   - Then delete them:
+     ```bash
+     for v in $(aws ec2 describe-volumes --region us-east-1 \
+         --filters Name=tag:Project,Values=PrivateChain Name=tag:Shard,Values=1 Name=status,Values=available \
+         --query 'Volumes[].VolumeId' --output text); do
+       aws ec2 delete-volume --region us-east-1 --volume-id "$v"
+     done
+     ```
+   - Volumes created by versions of this project before the `Project`/`Shard` tags were added are untagged. You can find them in the console under EC2 > Volumes: 250 GiB, state `available`, encrypted with the KMS key described as "KMS Key for Private Chain EBS volume encryption".
+
+4. Delete the data volume snapshots:
+   - The stack's DLM policy snapshots the data volumes daily. Destroying the stack deletes the policy but not the snapshots it already took, and nothing expires them afterwards. They carry the same `Project`/`Shard` tags as the volumes:
+     ```bash
+     for s in $(aws ec2 describe-snapshots --region us-east-1 --owner-ids self \
+         --filters Name=tag:Project,Values=PrivateChain Name=tag:Shard,Values=1 Name=tag:dlm:managed,Values=true \
+         --query 'Snapshots[].SnapshotId' --output text); do
+       aws ec2 delete-snapshot --region us-east-1 --snapshot-id "$s"
+     done
+     ```
+
+5. Delete the VPC flow log group:
+   - The common infrastructure stack keeps its VPC flow log group (`<stack name>-LogGroup...`) after `cdk destroy`. Delete it in the CloudWatch console under Log groups, or with `aws logs delete-log-group --log-group-name <name>`.
+
+**Note:** Be cautious when deleting resources. Make sure you don't need any of the data before proceeding with the cleanup. Deleting a data volume deletes that node's chain data (validator keys are not stored on the volumes).

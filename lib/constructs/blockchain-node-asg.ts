@@ -73,6 +73,7 @@ export interface BlockchainNodeASGProps {
 export class BlockchainNodeASG extends Construct {
   private readonly stack;
   readonly asg: AutoScalingGroup;
+  readonly launchTemplate: LaunchTemplate;
 
   constructor(scope: Construct, id: string, props: BlockchainNodeASGProps) {
     super(scope, id);
@@ -85,7 +86,7 @@ export class BlockchainNodeASG extends Construct {
     // TODO : Add any custom initialization here.
     const cloudFormationInit = CloudFormationInit.fromElements();
 
-    const launchTemplate = new LaunchTemplate(this, `${props.resourcePrefix}-launch-template`, {
+    const launchTemplate = (this.launchTemplate = new LaunchTemplate(this, `${props.resourcePrefix}-launch-template`, {
       securityGroup: props.securityGroup,
       launchTemplateName: `${props.resourcePrefix}-launch-template`,
       instanceType: props.blockchainNodeProps.instanceType,
@@ -105,7 +106,7 @@ export class BlockchainNodeASG extends Construct {
           volume: BlockDeviceVolume.ebs(props.blockchainNodeProps.rootVolumeSizeInGB, { deleteOnTermination: true, encrypted: true }),
         },
       ],
-    });
+    }));
 
     this.asg = new AutoScalingGroup(this, `${props.resourcePrefix}-asg`, {
       vpc: props.vpc,
@@ -155,6 +156,11 @@ export class BlockchainNodeASG extends Construct {
     (cfnAsg as CfnResource).overrideLogicalId(props.asgLogicalId);
 
     this.asg.applyCloudFormationInit(cloudFormationInit);
+  }
+
+  // Value of the Name tag CDK puts on instances launched from this template (used by DLM).
+  public get instanceNameTag(): string {
+    return this.launchTemplate.node.path;
   }
 
   public getASGRole(): IRole {

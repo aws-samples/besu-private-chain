@@ -102,10 +102,24 @@ export interface ValidatorFleetInfrastructureProps extends StackProps {
   readonly env: Environment;
 }
 
+/**
+ * Lowest ECS minimumHealthyPercent that keeps IBFT/QBFT live during a rolling deploy:
+ * with n validators the network tolerates f = floor((n-1)/3) offline, so at least n-f must
+ * stay healthy. ECS rounds the healthy-task minimum up, so this errs toward one-at-a-time.
+ */
+export function ibftSafeMinHealthyPercent(n: number): number {
+  if (n <= 0) return 0;
+  const f = Math.floor((n - 1) / 3);
+  return Math.ceil((100 * (n - f)) / n);
+}
+
 export class ValidatorFleetInfrastructure extends Stack {
   public static readonly STACK_NAME = 'PrivateChainValidatorFleet';
   private validatorKeyTable: ValidatorInfoTable;
   private ValidatorECCKeySet: ValidatorECCKeySet;
+  // Upload genesis.json / static-nodes.json, which every node's launch hook fetches.
+  private genesisGenerator: GenesisGenerator;
+  private bootNodeArtifactGenerator: BootNodeArtifactGenerator;
   public readonly shardId: string;
 
   private vpc: IVpc;
@@ -136,7 +150,6 @@ export class ValidatorFleetInfrastructure extends Stack {
   private validatorServiceDomainName: string;
 
   private ecsService: NetworkLoadBalancedEc2Service;
-  private validatorEcsService: NetworkLoadBalancedEc2Service;
 
   private dlmPolicy: DLMPolicy;
 
@@ -207,6 +220,8 @@ export class ValidatorFleetInfrastructure extends Stack {
       diskMetricsNamespace: PrivateChainMetricsNameSpace,
       blockchainNodeDisks: [
         { diskName: 'root', diskMountPoint: '/' },
+        // Chain data lives on the separate per-validator EBS volume, not the root volume.
+        { diskName: 'data', diskMountPoint: EC2_DATA_DIR },
       ],
     });
     NagSuppressions.addStackSuppressions(this, [
@@ -292,7 +307,7 @@ export class ValidatorFleetInfrastructure extends Stack {
   }
 
   private createGenesis(serviceAccount: string): void {
-    const genesisGenerator = new GenesisGenerator(this, 'GenesisGenerator', {
+    this.genesisGenerator = new GenesisGenerator(this, 'GenesisGenerator', {
       resourcePrefix: 'Validator',
       serviceAccount: serviceAccount,
       region: this.region,
@@ -304,7 +319,7 @@ export class ValidatorFleetInfrastructure extends Stack {
   }
 
   private createBootNodeArtifacts(serviceAccount: string): void {
-    const bootNodeArtifactGenerator = new BootNodeArtifactGenerator(this, 'BootNodeArtifactGenerator', {
+    this.bootNodeArtifactGenerator = new BootNodeArtifactGenerator(this, 'BootNodeArtifactGenerator', {
       resourcePrefix: 'Validator',
       serviceAccount: serviceAccount,
       region: this.region,
@@ -591,6 +606,7 @@ export class ValidatorFleetInfrastructure extends Stack {
     // Update the KMS keys in DDB before manipulating the ASG.
     validatorASG.node.addDependency(this.ddbEntries);
     validatorASG.node.addDependency(this.ValidatorECCKeySet);
+    validatorASG.node.addDependency(this.genesisGenerator, this.bootNodeArtifactGenerator);
     // Hooks need to be ready before instance launch/termination during Asg creation
     validatorASG.node.addDependency(this.launchHookEventRule);
     validatorASG.node.addDependency(this.terminationHookEventRule);
@@ -640,8 +656,9 @@ export class ValidatorFleetInfrastructure extends Stack {
       serviceName: `besu-privatechain-shard-${this.shardId}`,
       placementConstraints: [PlacementConstraint.distinctInstances()],
       publicLoadBalancer: false,
-      // Settings to allow for one task at a time only deploys.
-      //minHealthyPercent: Math.floor((100 * (this.ValidatorECCKeySet.size() - 1)) / this.ValidatorECCKeySet.size()) - 1,
+      // Never take down more validators than IBFT can tolerate (f = floor((n-1)/3)). The default
+      // of 50% lets ECS stop 2 of 4 validators at once, which halts block production.
+      minHealthyPercent: ibftSafeMinHealthyPercent(this.numValidators),
       maxHealthyPercent: 100,
       // Max period NLB tolerates failed health checks during startup.
       // Note: this is not applicable after startup.
@@ -657,6 +674,11 @@ export class ValidatorFleetInfrastructure extends Stack {
       protocol: Protocol.HTTP,
       healthyHttpCodes: '200',
     };
+    // 30 s instead of the default 300 s, so a one-at-a-time rollout step doesn't take 5+ min.
+    this.ecsService.targetGroup.setAttribute('deregistration_delay.timeout_seconds', '30');
+    this.ecsService.targetGroup.setAttribute('deregistration_delay.connection_termination.enabled', 'true');
+    // Cross-zone on: with fewer targets than AZs, an AZ's NLB node would otherwise have no target.
+    this.ecsService.loadBalancer.setAttribute('load_balancing.cross_zone.enabled', 'true');
 
     // NetworkLoadBalancedEc2Service doesn't provide a way to set the scheduling strategy to daemon,
     // so do it manually via escape hatches
@@ -687,8 +709,7 @@ export class ValidatorFleetInfrastructure extends Stack {
       throw new Error('CfnVPCEndpointService not found under VpcEndpointService');
     }
     cfnVpcEndpointService.addPropertyOverride('Tags', [{ Key: 'Name', Value: 'BesuPrivateChain' }]);
-
-
+    this.validatorVPCEService = vpcEndpointService;
 
     // TODO : Integrate configurable DNS.
     /*
@@ -741,6 +762,8 @@ export class ValidatorFleetInfrastructure extends Stack {
       tableName: this.validatorKeyTable.tableName,
       shardId: this.shardId,
       autoScalingGroupName: getAutoscalingGroupName(this.shardId),
+      // Longer than the 30 s NLB deregistration delay, so the task stops cleanly.
+      drainTimeoutSeconds: 45,
     });
 
     this.terminationHookEventRule = new Rule(this, 'TerminationEventRule', {
@@ -759,14 +782,17 @@ export class ValidatorFleetInfrastructure extends Stack {
   }
 
   private createSnapshotManagement() {
+    // CDK tags instances with Name = <launch template construct path> (BlockchainNodeASG
+    // .instanceNameTag). The ASG is created later, so derive the same path here; a test checks
+    // they match. (The original value pointed at a name no instance carried, so no snapshots ran.)
     const targetTag = {
       key: ResourceName.ASG.NameTagKey,
-      value: `${this.stackName}/${ResourceName.ASG.Validators}/${ResourceName.ASG.Validators}-${ResourceName.LaunchTemplate.Name}`,
+      value: `${this.node.path}/${ResourceName.ASG.Validators}/${ResourceName.ASG.Validators}-launch-template`,
     };
 
     // Policy that takes snapshots every so often.
     this.dlmPolicy = new DLMPolicy(this, 'validatorDLMPolicyAndRoles', {
-      targetTag: targetTag,
+      targetTags: [targetTag],
       stage: this.stage,
       region: this.region as string,
       shardId: this.shardId,
@@ -834,6 +860,6 @@ export class ValidatorFleetInfrastructure extends Stack {
   }
 
   public getEcsService(): NetworkLoadBalancedEc2Service {
-    return this.validatorEcsService;
+    return this.ecsService;
   }
 }

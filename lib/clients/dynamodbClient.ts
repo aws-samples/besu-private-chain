@@ -32,6 +32,48 @@ export async function getAvailableKeys(instanceAZ: string): Promise<ValidatorKey
   return scanResponse.Items.map((item) => unmarshall(item) as ValidatorKey);
 }
 
+/** All AVAILABLE keys/slots regardless of AZ. */
+export async function getAvailableKeysInAnyAZ(): Promise<ValidatorKey[]> {
+  const scanResponse = await ddbClient.send(
+    new ScanCommand({
+      TableName: process.env.DDB_TABLE_NAME,
+      FilterExpression: 'KeyStatus = :val',
+      ExpressionAttributeValues: marshall({ ':val': KeyStatus.AVAILABLE }),
+    }),
+  );
+  return (scanResponse.Items ?? []).map((item) => unmarshall(item) as ValidatorKey);
+}
+
+/**
+ * Claim an AVAILABLE validator key whose volume lives in another AZ and move it
+ * to the instance's AZ. The old volume can't follow the instance across AZs, so the key forgets it
+ * (VolumeId = '') and the launch hook creates a fresh one; the node resyncs chain data from peers.
+ * The caller logs the orphaned volume.
+ */
+export async function rehomeKeyToInstance(
+  key: ValidatorKey,
+  ec2InstanceId: string,
+  newAvailabilityZone: string,
+): Promise<ValidatorKey> {
+  await ddbClient.send(
+    new UpdateItemCommand({
+      TableName: process.env.DDB_TABLE_NAME,
+      Key: marshall({ KeyArn: key.KeyArn }),
+      ExpressionAttributeValues: marshall({
+        ':statusVal': KeyStatus.AVAILABLE,
+        ':oldAz': key.AvailabilityZone || '',
+        ':instanceId': ec2InstanceId,
+        ':newStatusVal': KeyStatus.IN_USE,
+        ':newAz': newAvailabilityZone,
+        ':noVolume': '',
+      }),
+      UpdateExpression: 'set InstanceId = :instanceId, KeyStatus = :newStatusVal, AvailabilityZone = :newAz, VolumeId = :noVolume',
+      ConditionExpression: 'KeyStatus = :statusVal and AvailabilityZone = :oldAz',
+    }),
+  );
+  return { ...key, InstanceId: ec2InstanceId, KeyStatus: KeyStatus.IN_USE, AvailabilityZone: newAvailabilityZone, VolumeId: '' };
+}
+
 export async function getInUseKeys(): Promise<ValidatorKey[]> {
   const scanResponse = await ddbClient.send(
     new ScanCommand({

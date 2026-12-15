@@ -12,6 +12,8 @@ export interface InstanceLaunchHookProps {
   readonly tableName: string;
   readonly shardId: string;
   readonly autoScalingGroupName: string;
+  // How long the hook waits for the instance's tasks to stop (default 20 s).
+  readonly drainTimeoutSeconds?: number;
 }
 
 export class InstanceTerminationHook extends Construct {
@@ -29,6 +31,7 @@ export class InstanceTerminationHook extends Construct {
       environment: {
         DDB_TABLE_NAME: props.tableName,
         SHARD_ID: props.shardId,
+        ...(props.drainTimeoutSeconds ? { DRAIN_TIMEOUT_SECONDS: String(props.drainTimeoutSeconds) } : {}),
       },
       runtime: Runtime.NODEJS_LATEST,
     });

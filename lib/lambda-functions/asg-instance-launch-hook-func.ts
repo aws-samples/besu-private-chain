@@ -9,6 +9,8 @@ import {
   detachKeyFromEc2Instance,
   getInUseKeys,
   changeKeyOwner,
+  getAvailableKeysInAnyAZ,
+  rehomeKeyToInstance,
 } from '../clients/dynamodbClient';
 import {
   assignRoleToInstance,
@@ -181,6 +183,25 @@ async function assignAvailableKey(maxRetry: number, instanceId: string, instance
     return await changeKeyOwner(unreleasedKey, instanceId);
   }
 
+  // The ASG picks the replacement's AZ to balance the group, not to match the free key's volume:
+  // with 4 validators in 3 AZs it often lands elsewhere. Abandoning here made the ASG retry with
+  // backoff until it happened to pick the right AZ (36 min observed, with the validator out of
+  // consensus the whole time). Instead, re-home a free key to this AZ. It gets a fresh data volume
+  // and resyncs from peers; identity is unaffected (validators load their key from Secrets
+  // Manager on every boot). Only AVAILABLE keys qualify, so a key whose owner is still
+  // terminating is never taken.
+  for (const key of await getAvailableKeysInAnyAZ()) {
+    try {
+      console.log(
+        `WARN: Re-homing validator key ${key.KeyArn} from ${key.AvailabilityZone} to ${instanceAZ}; ` +
+          `it will resync from peers. Orphaned volume (delete manually once unneeded): ${key.VolumeId || 'none'}`,
+      );
+      return await rehomeKeyToInstance(key, instanceId, instanceAZ);
+    } catch (error) {
+      console.log(`Error ${error} re-homing key ${key.KeyArn}`);
+    }
+  }
+
   throw new Error('Cannot assign key to instance. No available/unreleased keys found');
 }
 
@@ -216,6 +237,12 @@ async function maybeCreateVolume(
       EBS_CONFIG.DEFAULT_SIZE_GB,
       EBS_CONFIG.VOLUME_TYPE,
       encryptionKeyArn,
+      {
+        Name: `besu-shard-${process.env.SHARD_ID}-validator-${validatorKey.KeyNumber}-data`,
+        Project: 'PrivateChain',
+        Role: 'VALIDATOR',
+        Shard: String(process.env.SHARD_ID),
+      },
     );
     validatorKey.AvailabilityZone = instanceAZ;
     console.log(`Created Volume Id = ${validatorKey.VolumeId}`);

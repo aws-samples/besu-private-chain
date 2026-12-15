@@ -3,17 +3,16 @@ import { App } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import { CommonInfrastructure, CommonInfrastructureProps } from '../lib/common-infrastructure-stack';
 import * as cdk from 'aws-cdk-lib';
-import * as dotenv from 'dotenv';
 
-// Load environment variables from .env file
-dotenv.config();
+// Fixed, fake environment so results don't depend on the caller's shell or .env.
+const TEST_ENV = { account: '123456789012', region: 'us-east-1' };
 
 describe('Common Infrastructure Stack', () => {
     const app = new App();
     const props: CommonInfrastructureProps = {
         shardId: '3',
         stage: 'dev',
-        env: { account: process.env.AWS_ACCOUNT_ID, region: process.env.AWS_REGION },
+        env: TEST_ENV,
     };
 
     const stack = new CommonInfrastructure(app, 'CommonInfrastructureStack', props);
@@ -53,7 +52,7 @@ describe('Common Infrastructure Stack', () => {
 
     test('creates S3 bucket with encryption and lifecycle rule', () => {
         template.hasResourceProperties('AWS::S3::Bucket', {
-            BucketName: `privatechain-us-east-1-${props.env.account}-shard-3-config-bucket`,
+            BucketName: `privatechain-${TEST_ENV.region}-${TEST_ENV.account}-shard-3-config-bucket`,
             BucketEncryption: {
                 ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: 'aws:kms' } }],
             }

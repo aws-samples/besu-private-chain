@@ -66,8 +66,10 @@ async function drainEcsInstance(shardId: string, instanceId: string) {
     //set container instance to draining, this will trigger instance connection draining
     await setContainerInstanceStateToDraining(validatorClusterName, containerInstanceArn);
 
-    //check if any tasks on the instance, timeout at 20s
-    const maxRetry = 10;
+    // Wait for the instance's tasks to stop (polls every 2s). Behind an NLB, ECS only stops the task
+    // after target deregistration, so this must exceed the target group's deregistration delay.
+    const drainTimeoutSeconds = process.env.DRAIN_TIMEOUT_SECONDS ? parseInt(process.env.DRAIN_TIMEOUT_SECONDS) : 20;
+    const maxRetry = Math.ceil(drainTimeoutSeconds / 2);
     let numOfRetry = 0;
     let instanceDrainedOrDeleted = false;
 
