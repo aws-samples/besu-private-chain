@@ -7,8 +7,11 @@ import {
   CfnService,
   CfnTaskDefinition,
   Cluster,
+  ContainerDefinitionOptions,
   ContainerImage,
+  Ec2Service,
   Ec2TaskDefinition,
+  UlimitName,
   LogDriver,
   NetworkMode,
   PlacementConstraint,
@@ -36,7 +39,17 @@ import {
   VpcEndpointService,
   Instance,
 } from 'aws-cdk-lib/aws-ec2';
-import { CfnListener, Protocol, Protocol as ELBProtocol, SslPolicy } from 'aws-cdk-lib/aws-elasticloadbalancingv2';
+import {
+  CfnListener,
+  CfnLoadBalancer,
+  NetworkListener,
+  NetworkLoadBalancer,
+  NetworkTargetGroup,
+  Protocol,
+  Protocol as ELBProtocol,
+  SslPolicy,
+  TargetType,
+} from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import { Rule } from 'aws-cdk-lib/aws-events';
 import { LambdaFunction } from 'aws-cdk-lib/aws-events-targets';
 import { Key } from 'aws-cdk-lib/aws-kms';
@@ -47,6 +60,7 @@ import { BlockPublicAccess, Bucket, BucketEncryption, ObjectOwnership } from 'aw
 import { Fn } from 'aws-cdk-lib';
 import {
   getAutoscalingGroupName,
+  getRpcClusterName,
   getShardZoneName,
   getValidatorClusterName,
   getValidatorFleetClusterName,
@@ -78,6 +92,9 @@ import {
 } from './constants/ecs';
 import { EC2DefaultPolicy } from './constants/iam-utils';
 import { NodeType } from './constants/node-type';
+import { DEFAULT_VALIDATOR_RPC_APIS, getRpcTierConfig, RpcTierConfig, rpcMinHealthyPercent } from './constants/rpc';
+import { NodeSlotTableEntries } from './constructs/node-slot-table-entries';
+import { Alarm, ComparisonOperator as CwComparison, TreatMissingData as CwMissing } from 'aws-cdk-lib/aws-cloudwatch';
 
 import { getUserData } from './helper/ec2-helper';
 import { getBootnodesFileName, getGenesisFileName } from './helper/genesis-helper';
@@ -112,6 +129,30 @@ export function ibftSafeMinHealthyPercent(n: number): number {
   const f = Math.floor((n - 1) / 3);
   return Math.ceil((100 * (n - f)) / n);
 }
+
+/**
+ * Container health check against Besu's /readiness (peered and within 2 blocks of the best known
+ * head). The Besu image has no curl/wget, so speak HTTP over bash's /dev/tcp.
+ */
+const BESU_READINESS_PROBE =
+  `exec 3<>/dev/tcp/127.0.0.1/${CLIENT_CONFIG.HTTP_RPC_PORT} && ` +
+  `printf 'GET /readiness HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && ` +
+  `timeout 5 head -n1 <&3 | grep -q ' 200 '`;
+// Logical IDs the default-mode NetworkLoadBalancedEc2Service gives the validator service and the
+// endpoint NLB. RPC-tier mode keeps them so switching modes updates these resources in place.
+export const VALIDATOR_SERVICE_LOGICAL_ID = 'blockchainserviceService21153F1F';
+export const CLIENT_NLB_LOGICAL_ID = 'blockchainserviceLBF6D2066C';
+export const CLIENT_LISTENER_LOGICAL_ID = 'blockchainserviceLBPublicListener9ABD1934';
+const CLIENT_LISTENER_PORT = 80;
+
+export const BESU_READINESS_HEALTH_CHECK = {
+  command: ['CMD', 'bash', '-c', BESU_READINESS_PROBE],
+  interval: Duration.seconds(30),
+  timeout: Duration.seconds(10),
+  retries: 10,
+  // A restarted validator replays from its own volume and catches up within minutes.
+  startPeriod: Duration.seconds(300),
+};
 
 export class ValidatorFleetInfrastructure extends Stack {
   public static readonly STACK_NAME = 'PrivateChainValidatorFleet';
@@ -149,7 +190,10 @@ export class ValidatorFleetInfrastructure extends Stack {
 
   private validatorServiceDomainName: string;
 
-  private ecsService: NetworkLoadBalancedEc2Service;
+  // Default mode: validators behind the PrivateLink NLB. Undefined when the RPC tier is enabled.
+  private ecsService?: NetworkLoadBalancedEc2Service;
+  // RPC-tier mode: validators run without a load balancer.
+  private validatorService?: Ec2Service;
 
   private dlmPolicy: DLMPolicy;
 
@@ -160,6 +204,21 @@ export class ValidatorFleetInfrastructure extends Stack {
   private privateChainValidatorInfoTableKey: Key;
   private ebsVolumeEncryptionKey: Key;
   private numValidators: number;
+
+  // -------- Dedicated RPC tier (NUM_RPC_NODES >= 1) --------
+  private rpc: RpcTierConfig;
+  private rpcEnabled: boolean;
+  private taskExecutionRole: Role;
+  private besuLogGroup: LogGroup;
+  private besuImage: ContainerImage;
+  private rpcCluster?: Cluster;
+  private rpcTaskDefinition?: Ec2TaskDefinition;
+  private rpcNodeTable?: ValidatorInfoTable;
+  private rpcSlotEntries?: NodeSlotTableEntries;
+  private rpcSecurityGroup?: SecurityGroup;
+  private rpcASG?: BlockchainNodeASG;
+  private rpcService?: Ec2Service;
+  private rpcTargetGroup?: NetworkTargetGroup;
 
   region: string;
 
@@ -181,6 +240,9 @@ export class ValidatorFleetInfrastructure extends Stack {
       throw new Error('Invalid Configuration.');
     }
 
+    this.rpc = getRpcTierConfig();
+    this.rpcEnabled = this.rpc.numNodes > 0;
+
     this.createEncryptionKeys();
 
     this.createDDB();
@@ -198,6 +260,9 @@ export class ValidatorFleetInfrastructure extends Stack {
     this.createASGInstanceLaunchHook(stackAccount);
     this.createASGInstanceTerminationHook(stackAccount);
     this.createASG();
+    if (this.rpcEnabled) {
+      this.createRpcTier(stackAccount);
+    }
     this.createVPCEndpointService(props.allowedPrincipals);
 
     // -------------------- Monitoring --------------------
@@ -224,6 +289,10 @@ export class ValidatorFleetInfrastructure extends Stack {
         { diskName: 'data', diskMountPoint: EC2_DATA_DIR },
       ],
     });
+
+    if (this.rpcEnabled) {
+      this.createRpcMonitoring(monitoring);
+    }
     NagSuppressions.addStackSuppressions(this, [
       {
         id: 'AwsSolutions-SMG4',
@@ -304,6 +373,14 @@ export class ValidatorFleetInfrastructure extends Stack {
       shardId: this.shardId,
       encryptionKey: this.privateChainValidatorInfoTableKey,
     });
+    if (this.rpcEnabled) {
+      // RPC slot table: same shape as the validator key table, so the lifecycle hooks are shared.
+      this.rpcNodeTable = new ValidatorInfoTable(this, ResourceName.Table.RpcNodes, {
+        shardId: this.shardId,
+        encryptionKey: this.privateChainValidatorInfoTableKey,
+        tableNamePrefix: ResourceName.Table.RpcNodes,
+      });
+    }
   }
 
   private createGenesis(serviceAccount: string): void {
@@ -418,48 +495,69 @@ export class ValidatorFleetInfrastructure extends Stack {
     // Makes it easier to destroy / recreate stack.
     this.ecsCluster.applyRemovalPolicy(RemovalPolicy.DESTROY);
 
-    const mountVolumeName = 'data-volume-0';
-
-    const taskExecutionRole = new Role(this, `Shard-${this.shardId}-taskExecutionRole`, {
+    this.taskExecutionRole = new Role(this, `Shard-${this.shardId}-taskExecutionRole`, {
       assumedBy: new ServicePrincipal('ecs-tasks.amazonaws.com'),
       roleName: `Shard-${this.shardId}-taskExecutionRole`,
     });
 
-    taskExecutionRole.addManagedPolicy(
+    this.taskExecutionRole.addManagedPolicy(
       ManagedPolicy.fromAwsManagedPolicyName('service-role/AmazonECSTaskExecutionRolePolicy'),
     );
 
-    this.validatorEc2TaskDefinition = new Ec2TaskDefinition(this, 'ecstask', {
+    this.besuLogGroup = new LogGroup(this, `Shard-${this.shardId}-Besu-LogGroup`, {
+      logGroupName: `Shard-${this.shardId}-Besu-LogGroup`,
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+
+    this.besuImage = ContainerImage.fromRegistry(
+      `${imageProviderAccount}.dkr.ecr.${this.region}.amazonaws.com/besu:${BESU_IMAGE_TAG}`,
+    );
+
+    this.validatorEc2TaskDefinition = this.createBesuTaskDefinition(NodeType.VALIDATOR);
+
+    if (this.rpcEnabled) {
+      // Separate cluster: a DAEMON service places one task on every instance in its cluster.
+      this.rpcCluster = new Cluster(this, `rpc-ecs-cluster`, {
+        vpc: this.vpc,
+        clusterName: getRpcClusterName(this.shardId),
+        containerInsights: true,
+      });
+      this.rpcCluster.applyRemovalPolicy(RemovalPolicy.DESTROY);
+      this.rpcTaskDefinition = this.createBesuTaskDefinition(NodeType.RPC);
+    }
+  }
+
+  private createBesuTaskDefinition(role: NodeType): Ec2TaskDefinition {
+    const isValidator = role === NodeType.VALIDATOR;
+    const mountVolumeName = 'data-volume-0';
+
+    const taskDefinition = new Ec2TaskDefinition(this, isValidator ? 'ecstask' : 'rpctask', {
       networkMode: NetworkMode.HOST,
-      executionRole: taskExecutionRole,
+      executionRole: this.taskExecutionRole,
       volumes: [{ name: mountVolumeName, host: { sourcePath: EC2_DATA_DIR } }],
     });
 
     //Ec2TaskDefinition layer 2 construct automatically creates a role if no role is provided
     //This modifies the underlying layer 1 construct to set taskRole = none so task can use ec2 instance role
-    const cfnTaskDef = this.validatorEc2TaskDefinition.node.defaultChild as CfnTaskDefinition;
+    const cfnTaskDef = taskDefinition.node.defaultChild as CfnTaskDefinition;
     cfnTaskDef.taskRoleArn = '';
 
-    const logGroup = new LogGroup(this, `Shard-${this.shardId}-Besu-LogGroup`, {
-      logGroupName: `Shard-${this.shardId}-Besu-LogGroup`,
-      removalPolicy: RemovalPolicy.DESTROY,
-    });
-
-    const baseCommand = this.getBesuCommand();
+    const baseCommand = this.getBesuCommand(role);
     const command = this.addApplicableDebugFlags(baseCommand);
 
-    const container = this.validatorEc2TaskDefinition.addContainer('container', {
-      image: ContainerImage.fromRegistry(
-        `${imageProviderAccount}.dkr.ecr.${this.region}.amazonaws.com/besu:${BESU_IMAGE_TAG}`,
-      ),
+    // With the RPC tier enabled, validators serve RPC on localhost only (operators via SSM).
+    const rpcHost = isValidator && this.rpcEnabled ? '127.0.0.1' : '0.0.0.0';
+
+    const options: ContainerDefinitionOptions = {
+      image: this.besuImage,
       memoryLimitMiB: process.env.BESU_MEMORY_LIMIT_GB ? parseInt(process.env.BESU_MEMORY_LIMIT_GB) * 1000 : 12000,
-      containerName: `blockchain-service-shard-${this.shardId}`,
+      containerName: isValidator ? `blockchain-service-shard-${this.shardId}` : `rpc-service-shard-${this.shardId}`,
       command: command,
       environment: {
         BESU_NETWORK_ID: '' + (CHAIN_CONFIG.DEFAULT_NETWORK_ID + parseInt(this.shardId) - 1),
         BESU_RPC_HTTP_CORS_ORIGINS: 'all',
         BESU_RPC_HTTP_ENABLED: 'true',
-        BESU_RPC_HTTP_HOST: '0.0.0.0',
+        BESU_RPC_HTTP_HOST: rpcHost,
         BESU_HOST_ALLOWLIST: '*',
         OTEL_EXPORTER_OTLP_ENDPOINT: `http://localhost:${CLIENT_CONFIG.OTEL_PORT}`,
         // CloudWatch does not provide an HTTPS endpoint for OTEL.
@@ -469,8 +567,8 @@ export class ValidatorFleetInfrastructure extends Stack {
         OTEL_TRACES_SAMPLER: 'always_off',
       },
       logging: LogDriver.awsLogs({
-        logGroup: logGroup,
-        streamPrefix: 'ChainLogs',
+        logGroup: this.besuLogGroup,
+        streamPrefix: isValidator ? 'ChainLogs' : 'RpcLogs',
       }),
       portMappings: [
         {
@@ -489,15 +587,27 @@ export class ValidatorFleetInfrastructure extends Stack {
           protocol: ECSProtocol.UDP,
         },
       ],
-    });
+      // Validators without an NLB: a container health check makes ECS rolling deploys wait for
+      // each restarted validator to be synced and peered before stopping the next one.
+      ...(isValidator && this.rpcEnabled ? { healthCheck: BESU_READINESS_HEALTH_CHECK } : {}),
+      // RPC nodes hold thousands of client sockets.
+      ...(isValidator ? {} : { ulimits: [{ name: UlimitName.NOFILE, softLimit: 65536, hardLimit: 65536 }] }),
+    };
+    const container = taskDefinition.addContainer('container', options);
     container.addMountPoints({
       containerPath: CLIENT_CONFIG.DATA_DIR,
       sourceVolume: mountVolumeName,
       readOnly: false,
     });
+    return taskDefinition;
   }
 
-  private getBesuCommand(): string[] {
+  private getBesuCommand(role: NodeType): string[] {
+    const isValidator = role === NodeType.VALIDATOR;
+    const clientApis = process.env.ALLOWED_RPC_APIS ?? CLIENT_CONFIG.DEFAULT_ALLOWED_RPCS;
+    // A validator's RPC port only faces clients when there is no RPC tier.
+    const rpcApis = isValidator && this.rpcEnabled ? process.env.VALIDATOR_RPC_APIS ?? DEFAULT_VALIDATOR_RPC_APIS : clientApis;
+    const maxConnections = isValidator ? CLIENT_CONFIG.MAX_CONNECTIONS : this.rpc.maxConnections;
     return [
       `--data-path=${CLIENT_CONFIG.DATA_DIR}`,
       `--genesis-file=${CLIENT_CONFIG.CONFIG_DIR}/${CLIENT_CONFIG.GENESIS_FILE_NAME}`,
@@ -506,14 +616,20 @@ export class ValidatorFleetInfrastructure extends Stack {
       `--p2p-port=${CLIENT_CONFIG.DISCOVERY_PORT}`,
       '--rpc-http-enabled=true',
       `--rpc-http-port=${CLIENT_CONFIG.HTTP_RPC_PORT}`,
-      `--rpc-http-api=${process.env.ALLOWED_RPC_APIS ?? CLIENT_CONFIG.DEFAULT_ALLOWED_RPCS}`,
+      `--rpc-http-api=${rpcApis}`,
       '--rpc-http-cors-origins=all',
       '--logging=INFO',
       '--min-gas-price=0',
-      `--node-private-key-file=${CLIENT_CONFIG.CONFIG_DIR}/${CLIENT_CONFIG.PRIVATE_KEY_FILE_NAME}`,
+      // RPC nodes have no validator key: Besu generates a node key in --data-path (on the node's
+      // persistent EBS volume), so its enode ID survives instance replacement.
+      ...(isValidator ? [`--node-private-key-file=${CLIENT_CONFIG.CONFIG_DIR}/${CLIENT_CONFIG.PRIVATE_KEY_FILE_NAME}`] : []),
       '--metrics-enabled',
       '--metrics-protocol=opentelemetry',
-      `--rpc-http-max-active-connections=${CLIENT_CONFIG.MAX_CONNECTIONS}`
+      `--rpc-http-max-active-connections=${maxConnections}`,
+      // With an RPC tier, client txs reach validators by gossip, i.e. as remote txs. Accept the
+      // chain's zero gas price for those explicitly instead of relying on defaults.
+      ...(this.rpcEnabled ? ['--tx-pool-min-gas-price=0'] : []),
+      ...(isValidator ? [] : ['--sync-mode=FULL']),
     ];
   }
 
@@ -648,54 +764,365 @@ export class ValidatorFleetInfrastructure extends Stack {
   }
 
 
-  private createVPCEndpointService(allowedPrincipals: ArnPrincipal[]) {
-    this.ecsService = new NetworkLoadBalancedEc2Service(this, `blockchain-service`, {
-      cluster: this.ecsCluster,
-      taskDefinition: this.validatorEc2TaskDefinition,
-      listenerPort: CLIENT_CONFIG.HTTP_RPC_PORT,
-      serviceName: `besu-privatechain-shard-${this.shardId}`,
+  /**
+   * Dedicated RPC tier: non-signing Besu nodes that serve all client JSON-RPC behind the
+   * endpoint service. Each node owns a slot (persistent EBS volume pinned to an AZ), mirroring how
+   * validators own keys, so a replaced node resumes from its volume instead of resyncing.
+   */
+  private createRpcTier(serviceAccount: string): void {
+    const rpcCluster = this.rpcCluster!;
+    const rpcTable = this.rpcNodeTable!;
+    const asgName = getAutoscalingGroupName(this.shardId, ResourceName.ASG.Rpc);
+    const tableKeyArn = this.privateChainValidatorInfoTableKey.keyArn;
+
+    this.rpcSlotEntries = new NodeSlotTableEntries(this, 'rpc-slot-rows', {
+      numSlots: this.rpc.numNodes,
+      tableArn: rpcTable.table.tableArn,
+      tableName: rpcTable.tableName,
+      tableEncryptionKey: this.privateChainValidatorInfoTableKey,
+    });
+
+    // Lifecycle hooks (same functions as validators, NODE_ROLE=RPC: no key, role or DNS).
+    const launchHook = new InstanceLaunchHook(this, 'RpcInstanceLaunchHook', {
+      resourcePrefix: 'Rpc',
+      region: this.region,
+      serviceAccount,
+      tableName: rpcTable.tableName,
+      shardId: this.shardId,
+      autoScalingGroupName: asgName,
+      s3BucketName: this.configBucket.bucketName,
+      genesisFileName: getGenesisFileName(this.ValidatorECCKeySet.keys().map(String)),
+      bootnodesFileName: getBootnodesFileName(this.ValidatorECCKeySet.keys().map(String)),
+      ebsEncryptionKeyArn: this.ebsVolumeEncryptionKey.keyArn,
+      nodeRole: NodeType.RPC,
+      ebsSizeGb: this.rpc.ebsSizeGb,
+      // EBS key (volumes), table key (slots), config bucket key (genesis / static-nodes objects).
+      kmsKeyArns: [this.ebsVolumeEncryptionKey.keyArn, tableKeyArn, Fn.importValue('S3BucketKeyArn')],
+    });
+    const launchRule = new Rule(this, 'RpcLaunchEventRule', {
+      ruleName: 'RpcLaunchEventRule' + this.shardId,
+      eventPattern: {
+        source: ['aws.autoscaling'],
+        detail: { LifecycleTransition: ['autoscaling:EC2_INSTANCE_LAUNCHING'], AutoScalingGroupName: [asgName] },
+      },
+    });
+    launchRule.addTarget(new LambdaFunction(launchHook.lambda));
+
+    const terminationHook = new InstanceTerminationHook(this, 'RpcInstanceTerminationHook', {
+      resourcePrefix: 'Rpc',
+      region: this.region,
+      serviceAccount,
+      tableName: rpcTable.tableName,
+      shardId: this.shardId,
+      autoScalingGroupName: asgName,
+      ecsClusterName: getRpcClusterName(this.shardId),
+      // Longer than the 30 s NLB deregistration delay.
+      drainTimeoutSeconds: 60,
+      kmsKeyArns: [tableKeyArn],
+    });
+    const terminationRule = new Rule(this, 'RpcTerminationEventRule', {
+      ruleName: 'RpcTerminationEventRule' + this.shardId,
+      eventPattern: {
+        source: ['aws.autoscaling'],
+        detail: { LifecycleTransition: ['autoscaling:EC2_INSTANCE_TERMINATING'], AutoScalingGroupName: [asgName] },
+      },
+    });
+    terminationRule.addTarget(new LambdaFunction(terminationHook.lambda));
+
+    // Client RPC reaches RPC nodes only via the NLB (PrivateLink traffic arrives from NLB IPs).
+    this.rpcSecurityGroup = new SecurityGroup(this, 'rpc-sg', {
+      vpc: this.vpc,
+      allowAllOutbound: false,
+      description: 'Besu RPC tier: JSON-RPC from the NLB',
+    });
+    this.rpcSecurityGroup.addIngressRule(
+      Peer.ipv4(this.vpc.vpcCidrBlock),
+      Port.tcp(CLIENT_CONFIG.HTTP_RPC_PORT),
+      'JSON-RPC from the PrivateLink NLB and its health checks',
+    );
+
+    // Instance role: no Secrets Manager access (RPC nodes never hold a validator key).
+    const instanceRole = new Role(this, 'rpc-instance-role', {
+      assumedBy: new ServicePrincipal('ec2.amazonaws.com'),
+      roleName: `${asgName}-RpcDefaultRole`,
+      inlinePolicies: EC2DefaultPolicy,
+    });
+    instanceRole.addManagedPolicy(ManagedPolicy.fromAwsManagedPolicyName('CloudWatchLogsFullAccess'));
+    instanceRole.addManagedPolicy(ManagedPolicy.fromAwsManagedPolicyName('AmazonSSMManagedInstanceCore'));
+    instanceRole.addManagedPolicy(ManagedPolicy.fromAwsManagedPolicyName('CloudWatchAgentServerPolicy'));
+    this.grantAccessToDeploymentBucket(instanceRole);
+    instanceRole.addToPolicy(
+      new PolicyStatement({
+        actions: ['cloudformation:Describe*', 'cloudformation:SignalResource'],
+        effect: Effect.ALLOW,
+        resources: [this.stackId],
+      }),
+    );
+
+    // Size 0 during FIRST_DEPLOY, like validators: RPC nodes can only signal once validators
+    // produce blocks, and validators are only scaled up in the second deploy.
+    const size = process.env.FIRST_DEPLOY ? 0 : this.rpc.numNodes;
+    const rpcASG = new BlockchainNodeASG(this, ResourceName.ASG.Rpc, {
+      resourcePrefix: ResourceName.ASG.Rpc,
+      userData: getUserData(rpcCluster.clusterName, this.stackName, this.region, ResourceName.ASG.RpcASGLogicalId, NodeType.RPC),
+      asgSizeConfiguration: { minCapacity: size, desiredCapacity: size, maxCapacity: size },
+      deploymentProps: {
+        CFN_SIGNAL_MIN_SUCCESS_PERCENTAGE: 100,
+        CFN_SIGNAL_TIMEOUT_DURATION: Duration.minutes(this.rpc.signalTimeoutMinutes),
+        // Replace one node at a time and keep the rest serving.
+        MIN_INSTANCES_IN_SERVICE_DURING_DEPLOYMENT: Math.max(0, size - 1),
+        ROLLING_UPDATE_MAX_BATCH_SIZE: 1,
+      },
+      vpc: this.vpc,
+      name: asgName,
+      // Fleet SG for P2P with validators; RPC SG for client traffic.
+      securityGroup: this.validatorSecurityGroup,
+      additionalSecurityGroups: [this.rpcSecurityGroup],
+      availabilityZones: this.availabilityZones,
+      blockchainNodeProps: {
+        instanceType: new InstanceType(this.rpc.instanceType),
+        rootVolumeSizeInGB: 42,
+        defaultInstanceRole: instanceRole,
+      },
+      asgLogicalId: ResourceName.ASG.RpcASGLogicalId,
+    });
+    rpcASG.node.addDependency(this.rpcSlotEntries);
+    // On a fresh deploy the files are written in the same deploy that scales the ASG up.
+    rpcASG.node.addDependency(this.genesisGenerator, this.bootNodeArtifactGenerator);
+    rpcASG.node.addDependency(launchRule);
+    rpcASG.node.addDependency(terminationRule);
+    this.rpcASG = rpcASG;
+
+    const capacityProvider = new AsgCapacityProvider(this, 'rpc-capacity-provider', {
+      autoScalingGroup: rpcASG.asg,
+      canContainersAccessInstanceRole: true,
+      enableManagedScaling: false,
+      enableManagedTerminationProtection: false,
+    });
+    rpcCluster.addAsgCapacityProvider(capacityProvider, { canContainersAccessInstanceRole: true });
+
+    new ssm.CfnAssociation(this, 'RpcOTelCollectorAssociation', {
+      name: 'AWS-ConfigureAWSPackage',
+      associationName: `Shard-${this.shardId}-Rpc-OTelCollector`,
+      parameters: { action: ['Install'], name: ['AWSDistroOTel-Collector'] },
+      targets: [{ key: 'tag:aws:autoscaling:groupName', values: [asgName] }],
+      applyOnlyAtCronInterval: false,
+    });
+
+    this.rpcService = new Ec2Service(this, 'rpc-service', {
+      cluster: rpcCluster,
+      taskDefinition: this.rpcTaskDefinition!,
+      serviceName: `besu-rpc-shard-${this.shardId}`,
+      daemon: true,
       placementConstraints: [PlacementConstraint.distinctInstances()],
-      publicLoadBalancer: false,
-      // Never take down more validators than IBFT can tolerate (f = floor((n-1)/3)). The default
-      // of 50% lets ECS stop 2 of 4 validators at once, which halts block production.
-      minHealthyPercent: ibftSafeMinHealthyPercent(this.numValidators),
+      minHealthyPercent: rpcMinHealthyPercent(this.rpc.numNodes),
       maxHealthyPercent: 100,
-      // Max period NLB tolerates failed health checks during startup.
-      // Note: this is not applicable after startup.
-      healthCheckGracePeriod: Duration.seconds(NLB_HEALTH_CHECK_GRACE_PERIOD),
+      // A brand-new RPC node replays the chain before /readiness passes; don't let ECS kill it.
+      healthCheckGracePeriod: Duration.minutes(this.rpc.signalTimeoutMinutes),
       circuitBreaker: { rollback: false },
     });
-    this.ecsService.node.addDependency(this.validatorASG);
-    this.ecsService.targetGroup.healthCheck = {
+    // No dependency on the RPC ASG: the ASG only completes once its nodes signal "synced", which
+    // needs this service to have started Besu on them. The client listener switch waits for both.
+    // The service is attached to the endpoint NLB in createVPCEndpointService.
+  }
+
+  private createRpcMonitoring(monitoring: MonitoringFacade): void {
+    new BesuMonitoring(this, 'BesuRpcMon', {
+      monitoringFacade: monitoring,
+      stage: this.stage,
+      alarmNamePrefix: `${this.stage}-besu-rpc`,
+      region: this.region,
+      clusterName: this.rpcCluster!.clusterName,
+      tierName: 'BesuRpc',
+      // An RPC node peers with every validator (and other RPC nodes).
+      minPeerCount: Math.min(2, this.numValidators),
+      maxRpcConnections: this.rpc.maxConnections,
+      alarmOnGasUtilization: false,
+      behindValidators: { validatorClusterName: this.ecsCluster.clusterName, maxBlocksBehind: 10 },
+    });
+
+    new BlockchainNodeDiskMonitoring(this, 'RpcDiskMon', {
+      monitoringFacade: monitoring,
+      stage: this.stage,
+      alarmNamePrefix: `${this.stage}-rpc-disk`,
+      region: this.region,
+      blockchainASGName: this.rpcASG!.asg.autoScalingGroupName,
+      diskMetricsNamespace: PrivateChainMetricsNameSpace,
+      blockchainNodeDisks: [
+        { diskName: 'root', diskMountPoint: '/' },
+        { diskName: 'data', diskMountPoint: EC2_DATA_DIR },
+      ],
+    });
+
+    // Fewer healthy RPC targets than nodes: capacity is reduced (0 = endpoint down).
+    new Alarm(this, 'RpcHealthyHostsAlarm', {
+      alarmName: `${this.stage}-besu-rpc-healthyHostsLow-shard-${this.shardId}`,
+      alarmDescription: 'Fewer RPC nodes are healthy behind the endpoint NLB than configured.',
+      metric: this.rpcTargetGroup!.metrics.healthyHostCount({ period: Duration.minutes(1) }),
+      comparisonOperator: CwComparison.LESS_THAN_THRESHOLD,
+      threshold: this.rpc.numNodes,
+      evaluationPeriods: 5,
+      datapointsToAlarm: 5,
+      treatMissingData: CwMissing.BREACHING,
+    });
+  }
+
+  /**
+   * Shared NLB settings for whichever tier sits behind the endpoint service.
+   * - 30 s deregistration delay (default 300 s made each one-at-a-time rollout step take 5+ min).
+   * - Cross-zone on: with fewer targets than AZs, an AZ's NLB node would otherwise have no target.
+   */
+  private configureClientFacingNlbService(service: NetworkLoadBalancedEc2Service, healthCheckPath: string) {
+    service.targetGroup.healthCheck = {
       interval: Duration.seconds(NLB_HEALTH_CHECK_INTERVAL),
       // https://besu.hyperledger.org/stable/public-networks/how-to/use-besu-api/json-rpc?h=liveness#liveness
-      path: '/liveness',
+      path: healthCheckPath,
       port: CLIENT_CONFIG.HTTP_RPC_PORT + '',
       protocol: Protocol.HTTP,
       healthyHttpCodes: '200',
     };
-    // 30 s instead of the default 300 s, so a one-at-a-time rollout step doesn't take 5+ min.
-    this.ecsService.targetGroup.setAttribute('deregistration_delay.timeout_seconds', '30');
-    this.ecsService.targetGroup.setAttribute('deregistration_delay.connection_termination.enabled', 'true');
-    // Cross-zone on: with fewer targets than AZs, an AZ's NLB node would otherwise have no target.
-    this.ecsService.loadBalancer.setAttribute('load_balancing.cross_zone.enabled', 'true');
+    service.targetGroup.setAttribute('deregistration_delay.timeout_seconds', '30');
+    service.targetGroup.setAttribute('deregistration_delay.connection_termination.enabled', 'true');
+    service.loadBalancer.setAttribute('load_balancing.cross_zone.enabled', 'true');
 
     // NetworkLoadBalancedEc2Service doesn't provide a way to set the scheduling strategy to daemon,
     // so do it manually via escape hatches
-    const cfnService = this.ecsService.service.node.defaultChild as CfnService;
+    const cfnService = service.service.node.defaultChild as CfnService;
     cfnService.schedulingStrategy = 'DAEMON';
 
     // NetworkLoadBalancedEc2Service doesn't provide a way to remove the default listener.
-    const cfnListener = this.ecsService.listener.node.defaultChild as CfnListener;
+    const cfnListener = service.listener.node.defaultChild as CfnListener;
     cfnListener.protocol = ELBProtocol.TCP;
     cfnListener.port = 80; // NETWORK_CONFIG.TLS_PORT;
 
-    // TODO : Add cert, make it configurable. 
+    // TODO : Add cert, make it configurable.
     // cfnListener.sslPolicy = SslPolicy.RECOMMENDED_TLS;
     // cfnListener.certificates = [{ certificateArn: cert.certificateArn }];
+  }
 
+  /**
+   * RPC-tier mode: the endpoint NLB (same logical ID as in default mode) forwards to the RPC nodes.
+   *
+   * An endpoint service can't drop an NLB that has endpoint connections, so switching modes keeps
+   * the NLB and switches its listener's target group instead (AWS's recommended migration path).
+   * Order on a running network:
+   *   1. A port-8545 listener attaches the RPC target group to the NLB (ECS requires an attached
+   *      target group before it registers tasks), and the RPC service registers its nodes.
+   *   2. The RPC ASG completes once its nodes signal "synced".
+   *   3. The client listener (port 80) switches to the RPC target group.
+   *   4. Validators drop their load balancer; the old validator target group is deleted.
+   */
+  private createRpcClientNlb(): NetworkLoadBalancer {
+    // Validators run without a load balancer. Same service, updated in place: the logical ID is
+    // pinned to the default-mode one, because replacing the service would stop every validator at
+    // once and halt the chain.
+    this.validatorService = new Ec2Service(this, 'validator-service', {
+      cluster: this.ecsCluster,
+      taskDefinition: this.validatorEc2TaskDefinition,
+      serviceName: `besu-privatechain-shard-${this.shardId}`,
+      daemon: true,
+      placementConstraints: [PlacementConstraint.distinctInstances()],
+      minHealthyPercent: ibftSafeMinHealthyPercent(this.numValidators),
+      maxHealthyPercent: 100,
+      circuitBreaker: { rollback: false },
+    });
+    const cfnValidatorService = this.validatorService.node.defaultChild as CfnService;
+    cfnValidatorService.overrideLogicalId(VALIDATOR_SERVICE_LOGICAL_ID);
+    // An empty list (not an absent property) is what makes CloudFormation detach the old NLB.
+    cfnValidatorService.loadBalancers = [];
+    this.validatorService.node.addDependency(this.validatorASG);
+
+    const nlb = new NetworkLoadBalancer(this, 'client-nlb', {
+      vpc: this.vpc,
+      internetFacing: false,
+      // Cross-zone on: with fewer targets than AZs, an AZ's NLB node would otherwise have no target.
+      crossZoneEnabled: true,
+      deletionProtection: false,
+    });
+    (nlb.node.defaultChild as CfnLoadBalancer).overrideLogicalId(CLIENT_NLB_LOGICAL_ID);
+
+    const tg = new NetworkTargetGroup(this, 'rpc-target-group', {
+      vpc: this.vpc,
+      port: CLIENT_CONFIG.HTTP_RPC_PORT,
+      protocol: ELBProtocol.TCP,
+      targetType: TargetType.INSTANCE,
+      // 30 s instead of the default 300 s, so a one-at-a-time rollout step doesn't take 5+ min.
+      deregistrationDelay: Duration.seconds(30),
+      connectionTermination: true,
+      healthCheck: {
+        interval: Duration.seconds(NLB_HEALTH_CHECK_INTERVAL),
+        // Only route to nodes that are peered and caught up (avoids stale reads).
+        path: '/readiness',
+        port: CLIENT_CONFIG.HTTP_RPC_PORT + '',
+        protocol: Protocol.HTTP,
+        healthyHttpCodes: '200',
+      },
+    });
+    this.rpcTargetGroup = tg;
+
+    // Step 1. Also exposes the RPC tier on its native port through the same endpoint.
+    const rpcPortListener = new NetworkListener(this, 'client-nlb-rpc-port-listener', {
+      loadBalancer: nlb,
+      port: CLIENT_CONFIG.HTTP_RPC_PORT,
+      protocol: ELBProtocol.TCP,
+      defaultTargetGroups: [tg],
+    });
+    tg.addTarget(
+      this.rpcService!.loadBalancerTarget({
+        containerName: this.rpcTaskDefinition!.defaultContainer!.containerName,
+        containerPort: CLIENT_CONFIG.HTTP_RPC_PORT,
+      }),
+    );
+    this.rpcService!.node.addDependency(rpcPortListener);
+
+    // Step 3. An L1 listener, so CDK doesn't make the RPC service depend on it (that would be a
+    // cycle: this listener must wait for the RPC nodes).
+    const clientListener = new CfnListener(this, 'client-nlb-listener', {
+      loadBalancerArn: nlb.loadBalancerArn,
+      port: CLIENT_LISTENER_PORT,
+      protocol: ELBProtocol.TCP,
+      defaultActions: [{ type: 'forward', targetGroupArn: tg.targetGroupArn }],
+    });
+    clientListener.overrideLogicalId(CLIENT_LISTENER_LOGICAL_ID);
+    clientListener.node.addDependency(this.rpcService!);
+    clientListener.node.addDependency(this.rpcASG!);
+
+    // Step 4.
+    this.validatorService.node.addDependency(clientListener);
+    return nlb;
+  }
+
+  private createVPCEndpointService(allowedPrincipals: ArnPrincipal[]) {
+    let clientNlb: NetworkLoadBalancer;
+    if (!this.rpcEnabled) {
+      // Default mode: clients reach the validators directly.
+      this.ecsService = new NetworkLoadBalancedEc2Service(this, `blockchain-service`, {
+        cluster: this.ecsCluster,
+        taskDefinition: this.validatorEc2TaskDefinition,
+        listenerPort: CLIENT_CONFIG.HTTP_RPC_PORT,
+        serviceName: `besu-privatechain-shard-${this.shardId}`,
+        placementConstraints: [PlacementConstraint.distinctInstances()],
+        publicLoadBalancer: false,
+        // Never take down more validators than IBFT can tolerate (f = floor((n-1)/3)). The default
+        // of 50% lets ECS stop 2 of 4 validators at once, which halts block production.
+        minHealthyPercent: ibftSafeMinHealthyPercent(this.numValidators),
+        maxHealthyPercent: 100,
+        // Max period NLB tolerates failed health checks during startup.
+        // Note: this is not applicable after startup.
+        healthCheckGracePeriod: Duration.seconds(NLB_HEALTH_CHECK_GRACE_PERIOD),
+        circuitBreaker: { rollback: false },
+      });
+      this.ecsService.node.addDependency(this.validatorASG);
+      this.configureClientFacingNlbService(this.ecsService, '/liveness');
+      clientNlb = this.ecsService.loadBalancer as NetworkLoadBalancer;
+    } else {
+      clientNlb = this.createRpcClientNlb();
+    }
+
+    // Construct ID is fixed so the service name (what consumers' interface endpoints point at)
+    // stays the same in both modes.
     const vpcEndpointService = new VpcEndpointService(this, 'VPCEndpointService', {
-      vpcEndpointServiceLoadBalancers: [this.ecsService.loadBalancer],
+      vpcEndpointServiceLoadBalancers: [clientNlb],
       acceptanceRequired: false,
       allowedPrincipals: allowedPrincipals,
     });
@@ -762,7 +1189,7 @@ export class ValidatorFleetInfrastructure extends Stack {
       tableName: this.validatorKeyTable.tableName,
       shardId: this.shardId,
       autoScalingGroupName: getAutoscalingGroupName(this.shardId),
-      // Longer than the 30 s NLB deregistration delay, so the task stops cleanly.
+      // Longer than the 30 s NLB deregistration delay (default mode), so the task stops cleanly.
       drainTimeoutSeconds: 45,
     });
 
@@ -783,16 +1210,18 @@ export class ValidatorFleetInfrastructure extends Stack {
 
   private createSnapshotManagement() {
     // CDK tags instances with Name = <launch template construct path> (BlockchainNodeASG
-    // .instanceNameTag). The ASG is created later, so derive the same path here; a test checks
+    // .instanceNameTag). The ASGs are created later, so derive the same paths here; a test checks
     // they match. (The original value pointed at a name no instance carried, so no snapshots ran.)
-    const targetTag = {
-      key: ResourceName.ASG.NameTagKey,
-      value: `${this.node.path}/${ResourceName.ASG.Validators}/${ResourceName.ASG.Validators}-launch-template`,
-    };
+    const instanceNameTag = (tier: string) => `${this.node.path}/${tier}/${tier}-launch-template`;
+    const targetTag = { key: ResourceName.ASG.NameTagKey, value: instanceNameTag(ResourceName.ASG.Validators) };
+    const targetTags = [targetTag];
+    if (this.rpcEnabled) {
+      targetTags.push({ key: ResourceName.ASG.NameTagKey, value: instanceNameTag(ResourceName.ASG.Rpc) });
+    }
 
     // Policy that takes snapshots every so often.
     this.dlmPolicy = new DLMPolicy(this, 'validatorDLMPolicyAndRoles', {
-      targetTags: [targetTag],
+      targetTags: targetTags,
       stage: this.stage,
       region: this.region as string,
       shardId: this.shardId,
@@ -859,7 +1288,12 @@ export class ValidatorFleetInfrastructure extends Stack {
     return NETWORK_CONFIG.TLS_PORT;
   }
 
-  public getEcsService(): NetworkLoadBalancedEc2Service {
-    return this.ecsService;
+  /** The ECS service behind the endpoint service (validators, or the RPC tier). */
+  public getEcsService(): Ec2Service {
+    return (this.rpcEnabled ? this.rpcService : this.ecsService!.service)!;
+  }
+
+  public isRpcTierEnabled(): boolean {
+    return this.rpcEnabled;
   }
 }

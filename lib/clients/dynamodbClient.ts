@@ -45,7 +45,7 @@ export async function getAvailableKeysInAnyAZ(): Promise<ValidatorKey[]> {
 }
 
 /**
- * Claim an AVAILABLE validator key whose volume lives in another AZ and move it
+ * Claim an AVAILABLE key (validator key or RPC slot) whose volume lives in another AZ and move it
  * to the instance's AZ. The old volume can't follow the instance across AZs, so the key forgets it
  * (VolumeId = '') and the launch hook creates a fresh one; the node resyncs chain data from peers.
  * The caller logs the orphaned volume.

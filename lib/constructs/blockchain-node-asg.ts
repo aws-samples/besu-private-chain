@@ -65,6 +65,9 @@ export interface BlockchainNodeASGProps {
   blockchainNodeProps: BlockchainNodeProps;
   deploymentProps: BlockchainASGDeploymentProps;
   asgLogicalId: string;
+  additionalSecurityGroups?: SecurityGroup[];
+  launchHookHeartbeatSeconds?: number; // default 300
+  terminationHookHeartbeatSeconds?: number; // default 180
 }
 
 /**
@@ -107,6 +110,9 @@ export class BlockchainNodeASG extends Construct {
         },
       ],
     }));
+    for (const sg of props.additionalSecurityGroups ?? []) {
+      launchTemplate.addSecurityGroup(sg);
+    }
 
     this.asg = new AutoScalingGroup(this, `${props.resourcePrefix}-asg`, {
       vpc: props.vpc,
@@ -143,13 +149,13 @@ export class BlockchainNodeASG extends Construct {
         lifecycleTransition: LifecycleTransition.INSTANCE_LAUNCHING,
         lifecycleHookName: `${props.resourcePrefix}-InstanceLaunchHook`,
         defaultResult: DefaultResult.ABANDON,
-        heartbeatTimeout: 300, //seconds
+        heartbeatTimeout: props.launchHookHeartbeatSeconds ?? 300, //seconds
       },
       {
         lifecycleTransition: LifecycleTransition.INSTANCE_TERMINATING,
         lifecycleHookName: `${props.resourcePrefix}-InstanceTerminationHook`,
         defaultResult: DefaultResult.ABANDON,
-        heartbeatTimeout: 180, //seconds
+        heartbeatTimeout: props.terminationHookHeartbeatSeconds ?? 180, //seconds
       },
     ];
     // Override logical ID to avoid circular dependency in specifying id in cfn signalling.

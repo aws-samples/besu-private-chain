@@ -12,6 +12,7 @@ This blueprint deploys a ready to use private blockchain network as a service ac
 2. [Setup / Configuration](#configuration)
 3. [Deployment](#build-and-deploy)
 4. [Querying the Private Besu Network](#querying-the-private-besu-network)
+   - [Dedicated RPC tier (optional)](#dedicated-rpc-tier-optional)
 5. [Sample RPC request](#example-request-using-curl)
 6. [Troubleshooting](#troubleshooting)
 7. [Updating & Redeploying](#redeploying-and-softwarehardware-updates)
@@ -204,6 +205,43 @@ Take note of the endpoint's DNS name, which typically follows the format `*.vpce
 
 By using this endpoint, you maintain the security of your Besu network while enabling authorized access from within your VPC.
 
+## Dedicated RPC tier (optional)
+
+By default (`NUM_RPC_NODES=0`) the endpoint service's NLB load balances client RPC across the
+validators, so the same nodes run consensus and serve every client request. Under heavy client load
+that costs block production headroom, a burst of client connections can exhaust a validator's
+connection limit, and consecutive reads can land on validators a block apart.
+
+Set `NUM_RPC_NODES` to 2 or more to add a tier of non-signing Besu nodes that serve all client
+traffic instead:
+
+- **Same endpoint.** The VPC endpoint service and its NLB are unchanged; only the NLB's target group
+  changes. Consumers' interface endpoints keep working. RPC nodes are also reachable on port 8545
+  through the same endpoint.
+- **Validators do consensus only.** They listen for RPC on `127.0.0.1` with `VALIDATOR_RPC_APIS`
+  (default includes `IBFT` and `ADMIN`) for operator use over SSM, e.g. voting a validator in or out.
+- **RPC nodes** run `ALLOWED_RPC_APIS`, hold no validator key and have no Secrets Manager access,
+  peer with every validator, and are only routed to while `/readiness` passes (peered and within
+  2 blocks of head). Each owns a persistent EBS volume (one slot per node in the `BesuRpcNodes<shard>`
+  table), so a replaced node resumes instead of resyncing.
+- **Recommended size:** 2 × `c7g.2xlarge` (configurable with `RPC_INSTANCE_TYPE`), about the
+  cost of two more validators plus EBS.
+
+**Enabling on a running network** is a normal deploy (`NUM_RPC_NODES=2`, then deploy the validator
+fleet stack). CloudFormation brings up the RPC nodes and waits for them to sync, switches the
+NLB's port-80 listener to the RPC target group, then updates the validator service in place to
+leave the old target group (one validator at a time, with a readiness health check). The old
+validator target group is deleted at the end. Validator instances are not replaced. (An endpoint
+service can't drop an NLB while endpoints are connected, which is why the NLB itself stays.)
+
+**Fresh deployments** with the tier enabled use the same two deploys as above: during
+`FIRST_DEPLOY` the RPC ASG is kept at 0 like the validators.
+
+**Disabling** (`NUM_RPC_NODES=0`) switches the listener back to a new validator target group and
+rolls the validator service; RPC tier resources are deleted, except RPC EBS volumes (delete them
+manually). Lowering `NUM_RPC_NODES` also leaves the removed slots' volumes in place, as does an RPC
+node being re-homed to a different AZ (the hook logs the orphaned volume ID).
+
 ## Example request using curl
 
 Request: 
@@ -277,7 +315,7 @@ To remove all resources deployed by this project and avoid ongoing charges, foll
    - Confirm the destruction when prompted
 
 3. Delete the nodes' data volumes:
-   - Each validator keeps its chain data on an EBS volume that the instance launch hook creates outside CloudFormation, so that a replacement instance can reattach it. `cdk destroy` therefore does not delete these volumes; they stay in the `available` state and keep incurring charges.
+   - Each validator (and RPC node) keeps its chain data on an EBS volume that the instance launch hook creates outside CloudFormation, so that a replacement instance can reattach it. `cdk destroy` therefore does not delete these volumes; they stay in the `available` state and keep incurring charges.
    - List them first (replace the region and shard ID with yours) and check they are the ones you expect:
      ```bash
      aws ec2 describe-volumes --region us-east-1 \

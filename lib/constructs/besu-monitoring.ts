@@ -12,6 +12,13 @@ export interface BesuMonitoringProps {
   readonly alarmNamePrefix: string;
   readonly region: string;
   readonly clusterName: string;
+  // Defaults describe the validator tier; the RPC tier overrides them.
+  readonly tierName?: string; // dashboard section name prefix, default 'Besu'
+  readonly minPeerCount?: number; // default 3 (a validator peers with every other validator)
+  readonly maxRpcConnections?: number; // default CLIENT_CONFIG.MAX_CONNECTIONS
+  readonly alarmOnGasUtilization?: boolean; // default true (chain-wide, so alarm once)
+  // If set, alarm when this tier's lowest node is this many blocks behind the validators' head.
+  readonly behindValidators?: { validatorClusterName: string; maxBlocksBehind: number };
 }
 
 const BesuAlarmThresholds = {
@@ -23,9 +30,12 @@ const BesuAlarmThresholds = {
 };
 
 export class BesuMonitoring extends Construct {
+  private props: BesuMonitoringProps;
+
   constructor(scope: Construct, id: string, props: BesuMonitoringProps) {
     super(scope, id);
     const alarmFactory = props.monitoringFacade.createAlarmFactory(props.alarmNamePrefix);
+    this.props = props;
     this.createBesuMonitoring(
       props.clusterName,
       alarmFactory,
@@ -33,6 +43,29 @@ export class BesuMonitoring extends Construct {
       undefined
     );
     this.createBesuDashboard(props.monitoringFacade, props.clusterName);
+    if (props.behindValidators) {
+      alarmFactory.addAlarm(
+        new MathExpression({
+          expression: 'v - r',
+          usingMetrics: {
+            v: this.getMaxBlockchainHeightMetric(props.behindValidators.validatorClusterName),
+            r: this.getMinBlockchainHeightMetric(props.clusterName),
+          },
+          label: 'blocks_behind_validators',
+          period: Duration.minutes(1),
+        }),
+        {
+          alarmDescription: 'Alarm indicates that a node in this tier is behind the validators (serving stale reads).',
+          alarmNameSuffix: 'behindValidatorsAlarm',
+          comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+          datapointsToAlarm: 3,
+          evaluationPeriods: 3,
+          threshold: props.behindValidators.maxBlocksBehind,
+          treatMissingData: TreatMissingData.BREACHING,
+          actionsEnabled: true,
+        },
+      );
+    }
   }
 
   private createBesuMonitoring(
@@ -75,7 +108,7 @@ export class BesuMonitoring extends Construct {
       comparisonOperator: ComparisonOperator.LESS_THAN_THRESHOLD,
       datapointsToAlarm: 5,
       evaluationPeriods: 5,
-      threshold: BesuAlarmThresholds.MIN_VALIDATOR_PEER_COUNT_THRESHOLD,
+      threshold: this.props.minPeerCount ?? BesuAlarmThresholds.MIN_VALIDATOR_PEER_COUNT_THRESHOLD,
       treatMissingData: TreatMissingData.BREACHING,
       actionsEnabled: isAlarmActionEnabled,
       actionOverride: alarmAction,
@@ -95,7 +128,7 @@ export class BesuMonitoring extends Construct {
     });
 
     //Alarm will fire if the gas utilization in the top block increases beyond 60% for 5 mins.
-    alarmFactory.addAlarm(this.getGasUtilizationInTopBlock(clusterName), {
+    if (this.props.alarmOnGasUtilization ?? true) alarmFactory.addAlarm(this.getGasUtilizationInTopBlock(clusterName), {
       alarmDescription: 'Alarm indicates that the gas utilization in the top block is high',
       alarmNameSuffix: 'gasUtilizationHighAlarm',
       comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
@@ -115,7 +148,7 @@ export class BesuMonitoring extends Construct {
       datapointsToAlarm: 1,
       evaluationPeriods: 1,
       // The connections from clients are gated by the number of maximum allowed connections on besu.
-      threshold: CLIENT_CONFIG.MAX_CONNECTIONS * 0.6,
+      threshold: (this.props.maxRpcConnections ?? CLIENT_CONFIG.MAX_CONNECTIONS) * 0.6,
       treatMissingData: TreatMissingData.BREACHING,
       actionsEnabled: isAlarmActionEnabled,
       disambiguator: Disambiguator.CRUCIAL,
@@ -124,7 +157,7 @@ export class BesuMonitoring extends Construct {
 
   private createBesuDashboard(monitoringFacade: MonitoringFacade, clusterName: string): void {
     monitoringFacade.monitorCustom({
-      alarmFriendlyName: 'BesuBlockchainMonitoring',
+      alarmFriendlyName: `${this.props.tierName ?? 'Besu'}BlockchainMonitoring`,
       metricGroups: [
         {
           title: 'BesuBlockchainHeight',

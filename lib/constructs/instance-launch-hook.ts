@@ -4,6 +4,7 @@ import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { ResourceName } from '../constants/resource-names';
 import { PrivateHostedZone } from 'aws-cdk-lib/aws-route53';
 import { ChainEventHandlerLambda } from './chain-event-handler-function';
+import { NodeType } from '../constants/node-type';
 
 export interface InstanceLaunchHookProps {
   readonly resourcePrefix: string;
@@ -12,11 +13,17 @@ export interface InstanceLaunchHookProps {
   readonly tableName: string;
   readonly shardId: string;
   readonly autoScalingGroupName: string;
-  readonly hostedZone: PrivateHostedZone;
+  // Required for validators (DNS name per key); unused by RPC nodes.
+  readonly hostedZone?: PrivateHostedZone;
   readonly s3BucketName: string;
   readonly genesisFileName: string;
   readonly bootnodesFileName: string;
   readonly ebsEncryptionKeyArn: string;
+  // Defaults to VALIDATOR, which keeps the original function and permissions.
+  readonly nodeRole?: NodeType;
+  readonly ebsSizeGb?: number;
+  // RPC only: KMS keys the hook may use (EBS key + slot table key). Validators keep '*'.
+  readonly kmsKeyArns?: string[];
 }
 
 export class InstanceLaunchHook extends Construct {
@@ -26,6 +33,10 @@ export class InstanceLaunchHook extends Construct {
    */
   constructor(scope: Construct, id: string, props: InstanceLaunchHookProps) {
     super(scope, id);
+    const isValidator = (props.nodeRole ?? NodeType.VALIDATOR) === NodeType.VALIDATOR;
+    if (isValidator && !props.hostedZone) {
+      throw new Error('InstanceLaunchHook: hostedZone is required for validators');
+    }
 
     const func = new ChainEventHandlerLambda(this, `${props.resourcePrefix}-InstanceLaunchFunction`, {
       functionPath: path.join(__dirname, `../lambda-functions/asg-instance-launch-hook-func.ts`),
@@ -34,11 +45,13 @@ export class InstanceLaunchHook extends Construct {
       environment: {
         SHARD_ID: props.shardId,
         DDB_TABLE_NAME: props.tableName,
-        HOSTED_ZONE_ID: props.hostedZone.hostedZoneId,
+        ...(isValidator ? { HOSTED_ZONE_ID: props.hostedZone!.hostedZoneId } : {}),
         BUCKET_NAME: props.s3BucketName,
         BOOTNODES_FILE_NAME: props.bootnodesFileName,
         GENESIS_FILE_NAME: props.genesisFileName,
         EBS_ENCRYPTION_KEY: props.ebsEncryptionKeyArn,
+        ...(isValidator ? {} : { NODE_ROLE: NodeType.RPC }),
+        ...(props.ebsSizeGb ? { EBS_SIZE_GB: String(props.ebsSizeGb) } : {}),
       },
     });
 
@@ -64,17 +77,21 @@ export class InstanceLaunchHook extends Construct {
           'kms:GenerateDataKey',
           'kms:GenerateDataKeyWithoutPlaintext',
         ],
-        resources: ['*'],
+        resources: isValidator ? ['*'] : (props.kmsKeyArns ?? []),
       }),
     );
 
-    // Associate roles to ec2 instances
+    // Associate roles to ec2 instances (validators only), manage the data volume.
     func.addToRolePolicy(
       new PolicyStatement({
         actions: [
-          'ec2:AssociateIamInstanceProfile',
-          'ec2:ReplaceIamInstanceProfileAssociation',
-          'ec2:DescribeIamInstanceProfileAssociations',
+          ...(isValidator
+            ? [
+                'ec2:AssociateIamInstanceProfile',
+                'ec2:ReplaceIamInstanceProfileAssociation',
+                'ec2:DescribeIamInstanceProfileAssociations',
+              ]
+            : []),
           'ec2:DescribeInstances',
           'ec2:DescribeSnapshots',
           'ec2:AttachVolume',
@@ -93,23 +110,25 @@ export class InstanceLaunchHook extends Construct {
       }),
     );
 
-    // Permission to update DNS.
-    func.addToRolePolicy(
-      new PolicyStatement({
-        resources: [props.hostedZone.hostedZoneArn, 'arn:aws:route53:::change/*'],
-        actions: ['route53:ListResourceRecordSets', 'route53:ChangeResourceRecordSets', 'route53:GetChange'],
-      }),
-    );
+    if (isValidator) {
+      // Permission to update DNS.
+      func.addToRolePolicy(
+        new PolicyStatement({
+          resources: [props.hostedZone!.hostedZoneArn, 'arn:aws:route53:::change/*'],
+          actions: ['route53:ListResourceRecordSets', 'route53:ChangeResourceRecordSets', 'route53:GetChange'],
+        }),
+      );
 
-    // Permission to pass iam role for key access role only
-    func.addToRolePolicy(
-      new PolicyStatement({
-        actions: ['iam:PassRole'],
-        resources: [
-          `arn:aws:iam::${props.serviceAccount}:role/Shard-${props.shardId}-${ResourceName.SM.KeySigningRolePrefix}*`,
-        ],
-      }),
-    );
+      // Permission to pass iam role for key access role only
+      func.addToRolePolicy(
+        new PolicyStatement({
+          actions: ['iam:PassRole'],
+          resources: [
+            `arn:aws:iam::${props.serviceAccount}:role/Shard-${props.shardId}-${ResourceName.SM.KeySigningRolePrefix}*`,
+          ],
+        }),
+      );
+    }
 
     // Scan and update DDB key table
     func.addToRolePolicy(
@@ -119,13 +138,15 @@ export class InstanceLaunchHook extends Construct {
       }),
     );
 
-    // Update DNS records
-    func.addToRolePolicy(
-      new PolicyStatement({
-        actions: ['route53:ChangeResourceRecordSets'],
-        resources: [`arn:aws:route53:::hostedzone/${props.hostedZone.hostedZoneId}`],
-      }),
-    );
+    if (isValidator) {
+      // Update DNS records
+      func.addToRolePolicy(
+        new PolicyStatement({
+          actions: ['route53:ChangeResourceRecordSets'],
+          resources: [`arn:aws:route53:::hostedzone/${props.hostedZone!.hostedZoneId}`],
+        }),
+      );
+    }
 
     func.addToRolePolicy(
       new PolicyStatement({
