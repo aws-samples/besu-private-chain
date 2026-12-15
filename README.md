@@ -13,6 +13,7 @@ This blueprint deploys a ready to use private blockchain network as a service ac
 3. [Deployment](#build-and-deploy)
 4. [Querying the Private Besu Network](#querying-the-private-besu-network)
    - [Dedicated RPC tier (optional)](#dedicated-rpc-tier-optional)
+   - [Performance tuning and load testing (optional)](#performance-tuning-and-load-testing-optional)
 5. [Sample RPC request](#example-request-using-curl)
 6. [Troubleshooting](#troubleshooting)
 7. [Updating & Redeploying](#redeploying-and-softwarehardware-updates)
@@ -241,6 +242,20 @@ service can't drop an NLB while endpoints are connected, which is why the NLB it
 rolls the validator service; RPC tier resources are deleted, except RPC EBS volumes (delete them
 manually). Lowering `NUM_RPC_NODES` also leaves the removed slots' volumes in place, as does an RPC
 node being re-homed to a different AZ (the hook logs the orphaned volume ID).
+
+## Performance tuning and load testing (optional)
+
+These optional `.env` settings apply to both tiers. They take effect on the next deploy, which
+rolls the validator service (and the RPC tier, if enabled) one node at a time:
+
+- `TX_POOL_MAX_PRIORITIZED`: the maximum number of transactions per block taken from the layered
+  transaction pool. Besu's default is 10,000.
+- `BONSAI_PARALLEL_TX=true`: enables `--bonsai-parallel-tx-processing-enabled`.
+- `TARGET_GAS_LIMIT` (validators only): block producers move the gas limit toward this value
+  gradually, by at most 1/1024 per block, so capacity can be raised without a new genesis.
+
+[`loadtest/`](loadtest/README.md) contains an open-loop load generator to measure throughput from
+a consumer VPC, along with reference results and the conditions they were measured under.
 
 ## Example request using curl
 
