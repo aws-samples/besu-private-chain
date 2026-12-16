@@ -24,6 +24,8 @@ export interface InstanceLaunchHookProps {
   readonly ebsSizeGb?: number;
   // RPC only: KMS keys the hook may use (EBS key + slot table key). Validators keep '*'.
   readonly kmsKeyArns?: string[];
+  // Restore new data volumes from the node's latest snapshot when one exists. Default true.
+  readonly restoreFromSnapshot?: boolean;
 }
 
 export class InstanceLaunchHook extends Construct {
@@ -52,6 +54,7 @@ export class InstanceLaunchHook extends Construct {
         EBS_ENCRYPTION_KEY: props.ebsEncryptionKeyArn,
         ...(isValidator ? {} : { NODE_ROLE: NodeType.RPC }),
         ...(props.ebsSizeGb ? { EBS_SIZE_GB: String(props.ebsSizeGb) } : {}),
+        ...(props.restoreFromSnapshot === false ? { RESTORE_FROM_SNAPSHOT: 'false' } : {}),
       },
     });
 
