@@ -13,10 +13,10 @@ This blueprint deploys a ready to use private blockchain network as a service ac
 3. [Deployment](#build-and-deploy)
 4. [Querying the Private Besu Network](#querying-the-private-besu-network)
    - [Dedicated RPC tier (optional)](#dedicated-rpc-tier-optional)
-   - [Node recovery and data volumes](#node-recovery-and-data-volumes)
 5. [Sample RPC request](#example-request-using-curl)
 6. [Troubleshooting](#troubleshooting)
 7. [Updating & Redeploying](#redeploying-and-softwarehardware-updates)
+   - [Node recovery and data volumes](#node-recovery-and-data-volumes)
 8. [Clean up](#clean-up)
 
 
@@ -241,35 +241,7 @@ service can't drop an NLB while endpoints are connected, which is why the NLB it
 **Disabling** (`NUM_RPC_NODES=0`) switches the listener back to a new validator target group and
 rolls the validator service; RPC tier resources are deleted, except RPC EBS volumes (delete them
 manually). Lowering `NUM_RPC_NODES` also leaves the removed slots' volumes in place, as does an RPC
-node being re-homed to a different AZ (the hook logs the orphaned volume ID and tags it
-`Orphaned=<date>`; see [Node recovery and data volumes](#node-recovery-and-data-volumes)).
-
-## Node recovery and data volumes
-
-Each validator (and RPC node) keeps its chain data on its own EBS volume, which the instance launch
-hook creates and tracks per key. When an instance is replaced:
-
-1. **Same AZ as the volume:** the replacement reattaches the existing volume and resumes from it.
-2. **Different AZ** (the ASG places replacements to balance AZs): an EBS volume can't be attached
-   across AZs, so the hook moves the key to the new AZ and creates a new volume there:
-   - **From the node's latest snapshot** if one exists. The daily DLM snapshots are regional, so
-     they can be restored in any AZ, and the node only syncs the blocks produced since the snapshot
-     (at most about a day). Data loads from the snapshot in the background, so the node is slower
-     for a while after it starts.
-   - **Blank** otherwise, and the node syncs the whole chain from its peers.
-
-   The old volume is left in place, tagged `Orphaned=<date>`, and its ID is logged. Delete it once
-   the node is healthy.
-
-Snapshots are matched to a node by the `Name`, `Role` and `Shard` tags and by a `Network` tag that
-identifies the chain, so snapshots from an earlier network that reused the shard number are never
-restored. Volumes created before the `Network` tag existed get it the next time their node
-starts. If a restore fails (for example because the snapshot's KMS key was deleted), the hook falls
-back to a blank volume. Set `RESTORE_FROM_SNAPSHOT=false` to always start re-homed nodes from a blank
-volume.
-
-Validator identity doesn't depend on the volume: each validator loads its key from Secrets Manager
-on every boot.
+node being re-homed to a different AZ (the hook logs the orphaned volume ID).
 
 ## Example request using curl
 
@@ -305,6 +277,33 @@ Likewise, any changes to the EC2 AMI or EC2 configuration, will trigger a rollin
 The cdk code has been built to handle both of these cases as seamlessly as possible, however both the rolling update and ECS deployments will take 10 minutes per validator to deploy. 
 
 Deployment is one-at-a-time and so as long as 4 or more validators are set this can be done without downtime for block production in the blockchain.
+
+### Node recovery and data volumes
+
+Each validator (and RPC node) keeps its chain data on its own EBS volume, which the instance launch
+hook creates and tracks per key. When an instance is replaced:
+
+1. **Same AZ as the volume:** the replacement reattaches the existing volume and resumes from it.
+2. **Different AZ** (the ASG places replacements to balance AZs): an EBS volume can't be attached
+   across AZs, so the hook moves the key to the new AZ and creates a new volume there:
+   - **From the node's latest snapshot** if one exists. The daily DLM snapshots are regional, so
+     they can be restored in any AZ, and the node only syncs the blocks produced since the snapshot
+     (at most about a day). Data loads from the snapshot in the background, so the node is slower
+     for a while after it starts.
+   - **Blank** otherwise, and the node syncs the whole chain from its peers.
+
+   The old volume is left in place, tagged `Orphaned=<date>`, and its ID is logged. Delete it once
+   the node is healthy.
+
+Snapshots are matched to a node by the `Name`, `Role` and `Shard` tags and by a `Network` tag that
+identifies the chain, so snapshots from an earlier network that reused the shard number are never
+restored. Volumes created before the `Network` tag existed get it the next time their node
+starts. If a restore fails (for example because the snapshot's KMS key was deleted), the hook falls
+back to a blank volume. Set `RESTORE_FROM_SNAPSHOT=false` to always start re-homed nodes from a blank
+volume.
+
+Validator identity doesn't depend on the volume: each validator loads its key from Secrets Manager
+on every boot.
 
 ### Stuck Deployment
 If your stack deployment is stuck on the Auto Scaling Group step, this can be due to a signalling issue, try signaling the stack as follows, to continue:
